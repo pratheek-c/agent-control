@@ -89,7 +89,7 @@ export async function transcribeAudio(
   mimeType: string,
 ): Promise<string> {
   if (settings.provider === 'local') {
-    return transcribeLocal(settings, audio, mimeType);
+    return cleanTranscript(await transcribeLocal(settings, audio, mimeType));
   }
 
   const provider = PROVIDERS[settings.provider];
@@ -141,10 +141,10 @@ export async function transcribeAudio(
 
   try {
     const parsed = JSON.parse(raw) as { text?: string };
-    return (parsed.text ?? '').trim();
+    return cleanTranscript(parsed.text ?? '');
   } catch {
     // Some OpenAI-compatible servers answer with plain text.
-    return raw.trim();
+    return cleanTranscript(raw);
   }
 }
 
@@ -215,12 +215,16 @@ async function transcribeLocal(
 }
 
 function cleanTranscript(value: string): string {
-  return value
-    .split(/\r?\n/)
-    .filter((line) => !/^\[[\d:.\s>-]+\]/.test(line.trim()))
-    .join(' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+  return (
+    value
+      // Some models emit speaker-diarization tokens such as `<|speaker:0|>`.
+      .replace(/<\|[^>]*?\|>/g, ' ')
+      .split(/\r?\n/)
+      .filter((line) => !/^\[[\d:.\s>-]+\]/.test(line.trim()))
+      .join(' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+  );
 }
 
 function splitCommand(value: string): string[] {

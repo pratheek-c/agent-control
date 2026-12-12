@@ -1604,14 +1604,21 @@ function wireEvents(): void {
       event as CustomEvent<{ text: string; target: 'composer' | 'test' }>
     ).detail;
     if (!detail?.text) return;
+    // Strip diarization/model tokens as a safety net in case a provider
+    // returns them despite the main-process cleanup.
+    const text = detail.text
+      .replace(/<\|[^>]*?\|>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!text) return;
     if (detail.target === 'test') {
       const out = document.querySelector<HTMLElement>(
         '[data-role="voice-test"]',
       );
-      if (out) out.textContent = detail.text;
+      if (out) out.textContent = text;
       return;
     }
-    insertTranscript(detail.text);
+    insertTranscript(text);
     if (state.snapshot?.settings.voiceAutoSend && state.chat) {
       void sendPrompt();
     }

@@ -357,6 +357,7 @@ export class AgentManager {
     }
     if (existing) {
       this.sessionToChat.delete(existing.sessionId);
+      existing.connection.unregisterSession(existing.sessionId);
       this.runtimes.delete(chatId);
     }
 
@@ -1151,6 +1152,7 @@ export class AgentManager {
       runtime.connection.cancel(runtime.sessionId);
     }
     this.sessionToChat.delete(runtime.sessionId);
+    runtime.connection.unregisterSession(runtime.sessionId);
     this.runtimes.delete(chatId);
     this.setStatus(chatId, 'closed');
     this.scheduleIdleDispose(runtime.agentId);

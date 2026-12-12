@@ -53,8 +53,10 @@ export interface ChatUiState {
 export interface AttachmentDraft {
   id: string;
   file: File;
-  /** Object URL for the inline thumbnail while drafting (revoked on send/remove). */
+  /** Data URL for the inline thumbnail (CSP-safe) and for sending. */
   previewUrl?: string;
+  /** Pre-read data URL so sending does not need a second FileReader pass. */
+  dataUrl?: string;
 }
 
 export interface UiState {

@@ -374,13 +374,42 @@ function renderCommands(): string {
 }
 
 /** Mode pill in the composer, mirroring the reference's “Normal” control. */
-function renderModePill(): string {
+function modeChoices(): Array<{ id: string; name: string }> {
+  const chat = state.chat;
+  if (!chat) return [];
+  if (chat.modes?.availableModes.length) return chat.modes.availableModes;
+  const option = chat.configOptions?.find(
+    (entry) => entry.id === 'mode' || entry.category === 'mode',
+  );
+  if (!option) return [];
+  const choices: Array<{ id: string; name: string }> = [];
+  for (const entry of option.options ?? []) {
+    if ('group' in entry) {
+      for (const child of entry.options) {
+        choices.push({ id: child.value, name: child.name });
+      }
+    } else {
+      choices.push({ id: entry.value, name: entry.name });
+    }
+  }
+  return choices;
+}
+
+function currentModeId(): string {
   const chat = state.chat;
   if (!chat) return '';
-  const mode = chat.modes?.availableModes.find(
-    (entry) => entry.id === chat.modes?.currentModeId,
+  if (chat.modes?.currentModeId) return chat.modes.currentModeId;
+  const option = chat.configOptions?.find(
+    (entry) => entry.id === 'mode' || entry.category === 'mode',
   );
-  const label = mode?.name ?? 'Normal';
+  return option ? String(option.currentValue) : '';
+}
+
+function renderModePill(): string {
+  if (!state.chat) return '';
+  const current = currentModeId();
+  const label =
+    modeChoices().find((entry) => entry.id === current)?.name ?? 'Normal';
   return `<button class="composer-pill mode-pill ${state.activePopup === 'mode' ? 'open' : ''}" data-action="toggle-mode" title="Switch mode">${icons.spark}<span>${escapeHtml(label)}</span>${icons.chevronDown}</button>`;
 }
 
@@ -446,9 +475,10 @@ export function renderInlinePopup(): string {
   }
 
   if (state.activePopup === 'mode') {
-    const modes = (chat.modes?.availableModes ?? []).filter(
+    const modes = modeChoices().filter(
       (mode) => !query || mode.name.toLowerCase().includes(query),
     );
+    const selected = currentModeId();
     return `<div class="inline-popup" data-role="inline-popup">
       <div class="inline-popup-head">${icons.spark}<strong>Mode</strong><span class="inline-popup-hint">Choose how the agent works</span></div>
       <div class="inline-popup-search"><input data-role="popup-search" placeholder="Search modes…" value="${escapeAttr(state.popupQuery)}" spellcheck="false"></div>
@@ -457,7 +487,7 @@ export function renderInlinePopup(): string {
           ? modes
               .map(
                 (mode) =>
-                  `<button class="inline-option ${mode.id === chat.modes?.currentModeId ? 'selected' : ''}" data-action="select-mode" data-value="${escapeAttr(mode.id)}"><span>${escapeHtml(mode.name)}</span>${mode.id === chat.modes?.currentModeId ? icons.check : ''}</button>`,
+                  `<button class="inline-option ${mode.id === selected ? 'selected' : ''}" data-action="select-mode" data-value="${escapeAttr(mode.id)}"><span>${escapeHtml(mode.name)}</span>${mode.id === selected ? icons.check : ''}</button>`,
               )
               .join('')
           : '<div class="inline-popup-empty">No modes available</div>'

@@ -636,7 +636,7 @@ async function attachmentsFromDrafts(
   const files: PromptAttachmentInput[] = [];
   for (const draft of drafts) {
     try {
-      const { data, previewDataUrl } = await fileToAttachment(draft.file);
+      const { data, previewDataUrl } = await fileToAttachment(draft);
       files.push({
         name: draft.file.name || 'pasted-image.png',
         mimeType: draft.file.type || 'application/octet-stream',
@@ -862,16 +862,17 @@ function readAsDataUrl(file: File): Promise<string> {
   });
 }
 
-async function fileToAttachment(file: File): Promise<{
+async function fileToAttachment(draft: AttachmentDraft): Promise<{
   data: string;
   previewDataUrl?: string;
 }> {
+  const file = draft.file;
   if (file.size > MAX_FILE_BYTES) {
     throw new Error(
       `“${file.name}” is ${formatBytes(file.size)}; the limit is 10 MB.`,
     );
   }
-  const dataUrl = await readAsDataUrl(file);
+  const dataUrl = draft.dataUrl ?? (await readAsDataUrl(file));
   const comma = dataUrl.indexOf(',');
   if (comma < 0) throw new Error(`Could not encode ${file.name}`);
   const mimeType =
@@ -885,7 +886,7 @@ async function fileToAttachment(file: File): Promise<{
   };
 }
 
-function stageFiles(files: File[]): void {
+async function stageFiles(files: File[]): Promise<void> {
   const chat = state.chat;
   if (!chat || files.length === 0) return;
   const drafts = state.attachmentDrafts[chat.record.id] ?? [];
@@ -902,12 +903,15 @@ function stageFiles(files: File[]): void {
     ) {
       continue;
     }
+    // Use a data URL, not a blob URL: the renderer CSP only allows data:
+    // images and blob previews were silently blocked.
+    const dataUrl = file.type.startsWith('image/')
+      ? await readAsDataUrl(file)
+      : undefined;
     drafts.push({
       id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
       file,
-      ...(file.type.startsWith('image/')
-        ? { previewUrl: URL.createObjectURL(file) }
-        : {}),
+      ...(dataUrl ? { dataUrl, previewUrl: dataUrl } : {}),
     });
   }
   state.attachmentDrafts[chat.record.id] = drafts;
@@ -921,8 +925,7 @@ function removeAttachment(id: string): void {
   const drafts = state.attachmentDrafts[chat.record.id] ?? [];
   const index = drafts.findIndex((draft) => draft.id === id);
   if (index < 0) return;
-  const [removed] = drafts.splice(index, 1);
-  if (removed?.previewUrl) URL.revokeObjectURL(removed.previewUrl);
+  drafts.splice(index, 1);
   state.attachmentDrafts[chat.record.id] = drafts;
   renderAttachmentDrafts();
 }

@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob: data:; font-src 'self' data:; connect-src 'self' ws://localhost:* http://localhost:*; object-src 'none'; frame-src 'none'"
+    />
+    <meta name="color-scheme" content="light dark" />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23fbf5ec'/%3E%3Cellipse cx='16' cy='17' rx='12' ry='4.4' transform='rotate(-12 16 17)' fill='none' stroke='%23e6bd9f' stroke-width='1.7'/%3E%3Cpath d='M16 4 Q16.7 12.6 24.8 17 Q16.7 21.4 16 30 Q15.3 21.4 7.2 17 Q15.3 12.6 16 4 Z' fill='%23c96442'/%3E%3C/svg%3E"
+    />
+    <title>Agent Control</title>
+  </head>
+  <body>
+    <div id="app">
+      <nav id="rail" class="rail" aria-label="Primary"></nav>
+      <main id="view"></main>
+    </div>
+    <div id="toast-root"></div>
+    <div id="modal-root"></div>
+  </body>
+</html>

@@ -1,0 +1,73 @@
+import { contextBridge, ipcRenderer } from 'electron';
+import type {
+  AgentControlApi,
+  AppSnapshot,
+  ChatEvent,
+  CustomAgentInput,
+  InstallEvent,
+  SettingsPatch,
+} from './shared/types';
+
+const api: AgentControlApi = {
+  getSnapshot: () => ipcRenderer.invoke('app:snapshot'),
+
+  rescanAgents: () => ipcRenderer.invoke('agents:rescan'),
+  testAgent: (agentId: string) => ipcRenderer.invoke('agents:test', agentId),
+  addCustomAgent: (input: CustomAgentInput) =>
+    ipcRenderer.invoke('agents:add', input),
+  removeCustomAgent: (agentId: string) =>
+    ipcRenderer.invoke('agents:remove', agentId),
+  installAgent: (agentId: string) =>
+    ipcRenderer.invoke('agents:install', agentId),
+  cancelInstall: (agentId: string) =>
+    ipcRenderer.invoke('agents:install-cancel', agentId),
+
+  pickFolder: () => ipcRenderer.invoke('project:pick-folder'),
+  revealFolder: (path: string) => ipcRenderer.invoke('project:reveal', path),
+  createProject: (input) => ipcRenderer.invoke('project:create', input),
+  renameProject: (projectId: string, name: string) =>
+    ipcRenderer.invoke('project:rename', { projectId, name }),
+  deleteProject: (projectId: string) =>
+    ipcRenderer.invoke('project:delete', projectId),
+
+  createChat: (input) => ipcRenderer.invoke('chat:create', input),
+  getChat: (chatId: string) => ipcRenderer.invoke('chat:get', chatId),
+  renameChat: (chatId: string, title: string) =>
+    ipcRenderer.invoke('chat:rename', { chatId, title }),
+  deleteChat: (chatId: string) => ipcRenderer.invoke('chat:delete', chatId),
+  openChat: (chatId: string) => ipcRenderer.invoke('chat:open', chatId),
+  listAgentSessions: (input) => ipcRenderer.invoke('sessions:list', input),
+  resumeAgentSession: (input) => ipcRenderer.invoke('sessions:resume', input),
+  closeChat: (chatId: string) => ipcRenderer.invoke('chat:close', chatId),
+  sendPrompt: (chatId: string, text: string, attachments) =>
+    ipcRenderer.invoke('chat:prompt', { chatId, text, attachments }),
+  cancelPrompt: (chatId: string) => ipcRenderer.invoke('chat:cancel', chatId),
+  respondPermission: (input) => ipcRenderer.invoke('chat:permission', input),
+  setConfigOption: (input) => ipcRenderer.invoke('chat:config', input),
+  setAutoApprove: (agentId: string, enabled: boolean) =>
+    ipcRenderer.invoke('settings:auto-approve', { agentId, enabled }),
+  updateSettings: (patch: SettingsPatch) =>
+    ipcRenderer.invoke('settings:update', patch),
+  transcribeAudio: (input: { audio: ArrayBuffer; mimeType: string }) =>
+    ipcRenderer.invoke('voice:transcribe', input),
+
+  onInstallEvent: (listener: (event: InstallEvent) => void) => {
+    const handler = (_event: unknown, value: InstallEvent) => listener(value);
+    ipcRenderer.on('install:event', handler);
+    return () => ipcRenderer.removeListener('install:event', handler);
+  },
+
+  onChatEvent: (listener: (event: ChatEvent) => void) => {
+    const handler = (_event: unknown, value: ChatEvent) => listener(value);
+    ipcRenderer.on('chat:event', handler);
+    return () => ipcRenderer.removeListener('chat:event', handler);
+  },
+
+  onSnapshot: (listener: (snapshot: AppSnapshot) => void) => {
+    const handler = (_event: unknown, value: AppSnapshot) => listener(value);
+    ipcRenderer.on('app:snapshot', handler);
+    return () => ipcRenderer.removeListener('app:snapshot', handler);
+  },
+};
+
+contextBridge.exposeInMainWorld('agentControl', api);

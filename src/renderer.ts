@@ -672,6 +672,17 @@ async function sendPrompt(): Promise<void> {
     return;
   }
 
+  // Clear immediately — the prompt request can run for minutes, and the
+  // composer must not keep showing text that has already been sent.
+  state.drafts[chat.record.id] = '';
+  state.attachmentDrafts[chat.record.id] = [];
+  renderAttachmentDrafts();
+  if (input) {
+    input.value = '';
+    resizeComposer(input);
+  }
+  closePopups();
+
   const files = await attachmentsFromDrafts(drafts);
   if (!text && files.length === 0) return;
 
@@ -687,18 +698,19 @@ async function sendPrompt(): Promise<void> {
     state.queuedPrompts[chat.record.id] = queue;
     renderQueuedPrompts();
     toast('Steering queued — will send after this turn', 'info');
-  } else {
-    await deliverPrompt(chat.record.id, text, files);
+    return;
   }
 
-  state.drafts[chat.record.id] = '';
-  state.attachmentDrafts[chat.record.id] = [];
-  renderAttachmentDrafts();
-  if (input) {
-    input.value = '';
-    resizeComposer(input);
+  const delivered = await deliverPrompt(chat.record.id, text, files);
+  if (!delivered) {
+    state.drafts[chat.record.id] = text;
+    state.attachmentDrafts[chat.record.id] = drafts;
+    renderAttachmentDrafts();
+    if (input) {
+      input.value = text;
+      resizeComposer(input);
+    }
   }
-  closePopups();
 }
 
 async function deliverPrompt(
@@ -1357,6 +1369,21 @@ function wireEvents(): void {
     if (!action) return;
     event.preventDefault();
     handleAction(action, actionElement);
+  });
+
+  // Close the Tools/model/mode popup when clicking anywhere outside it.
+  document.addEventListener('click', (event) => {
+    if (!state.activePopup) return;
+    const target = event.target as HTMLElement | null;
+    if (!target) return;
+    if (
+      target.closest('[data-role="popup-slot"]') ||
+      target.closest(
+        '[data-action="toggle-commands"], [data-action="toggle-model"], [data-action="toggle-mode"]',
+      )
+    )
+      return;
+    closePopups();
   });
 
   document.addEventListener('change', (event) => {

@@ -5160,7 +5160,11 @@ svg {
   justify-content: center;
 }
 
-.turn-agent .turn-content,
+.turn-agent .turn-content {
+  margin-left: 0;
+  margin-right: 0;
+}
+
 .turn-user .turn-content {
   margin-left: auto;
   margin-right: auto;

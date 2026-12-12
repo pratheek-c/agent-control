@@ -1,5 +1,9 @@
 import './index.css';
 
+import {
+  MAX_ATTACHMENT_BYTES,
+  MAX_ATTACHMENTS_PER_PROMPT,
+} from './shared/limits';
 import type {
   AgentSessionSummary,
   AppSnapshot,
@@ -232,6 +236,7 @@ async function loadChat(chatId: string): Promise<void> {
     resumed: false,
     replayed: false,
   };
+  state.queuedPrompts[chatId] = record.queuedPrompts ?? [];
 
   refreshSidebar();
   refreshMainPane();
@@ -660,6 +665,15 @@ async function sendPrompt(): Promise<void> {
   const drafts = state.attachmentDrafts[chat.record.id] ?? [];
   if (!text && drafts.length === 0) return;
 
+  const willQueue = chat.status === 'thinking' || chat.status === 'starting';
+  if (
+    willQueue &&
+    (state.queuedPrompts[chat.record.id]?.length ?? 0) >= MAX_QUEUED_PROMPTS
+  ) {
+    toast(`You can queue at most ${MAX_QUEUED_PROMPTS} messages`, 'error');
+    return;
+  }
+
   // `/resume` is a native agent command, not a prompt: open the session picker.
   if (/^\/resume(\s|$)/i.test(text)) {
     state.drafts[chat.record.id] = '';
@@ -688,7 +702,7 @@ async function sendPrompt(): Promise<void> {
 
   // Steering: while the agent is working, queue the message and send it after
   // the current turn finishes.
-  if (chat.status === 'thinking' || chat.status === 'starting') {
+  if (willQueue) {
     const queue = state.queuedPrompts[chat.record.id] ?? [];
     queue.push({
       id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
@@ -697,6 +711,7 @@ async function sendPrompt(): Promise<void> {
     });
     state.queuedPrompts[chat.record.id] = queue;
     renderQueuedPrompts();
+    persistQueue(chat.record.id);
     toast('Steering queued — will send after this turn', 'info');
     return;
   }
@@ -744,6 +759,7 @@ async function flushSteeringQueue(chatId: string): Promise<void> {
       queue.shift();
       state.queuedPrompts[chatId] = queue;
       renderQueuedPrompts();
+      persistQueue(chatId);
       if (!delivered) break;
       // Wait for this steered turn to finish before sending the next one.
       await new Promise<void>((resolve) => {
@@ -770,6 +786,15 @@ function removeQueuedPrompt(id: string): void {
     state.queuedPrompts[chat.record.id] ?? []
   ).filter((item) => item.id !== id);
   renderQueuedPrompts();
+  persistQueue(chat.record.id);
+}
+
+function persistQueue(chatId: string): void {
+  void api
+    .setQueuedPrompts(chatId, state.queuedPrompts[chatId] ?? [])
+    .catch((error: unknown) =>
+      toast(error instanceof Error ? error.message : String(error), 'error'),
+    );
 }
 
 async function selectMode(value: string): Promise<void> {
@@ -845,7 +870,7 @@ async function selectModel(value: string): Promise<void> {
 /* Attachments                                                         */
 /* ------------------------------------------------------------------ */
 
-const MAX_FILE_BYTES = 10 * 1024 * 1024;
+const MAX_QUEUED_PROMPTS = 20;
 
 function formatBytes(size: number): string {
   if (size < 1024) return `${size} B`;
@@ -867,9 +892,11 @@ async function fileToAttachment(draft: AttachmentDraft): Promise<{
   previewDataUrl?: string;
 }> {
   const file = draft.file;
-  if (file.size > MAX_FILE_BYTES) {
+  if (file.size > MAX_ATTACHMENT_BYTES) {
     throw new Error(
-      `“${file.name}” is ${formatBytes(file.size)}; the limit is 10 MB.`,
+      `“${file.name}” is ${formatBytes(file.size)}; the limit is ${
+        MAX_ATTACHMENT_BYTES / 1048576
+      } MB.`,
     );
   }
   const dataUrl = draft.dataUrl ?? (await readAsDataUrl(file));
@@ -891,8 +918,20 @@ async function stageFiles(files: File[]): Promise<void> {
   if (!chat || files.length === 0) return;
   const drafts = state.attachmentDrafts[chat.record.id] ?? [];
   for (const file of files) {
-    if (file.size > MAX_FILE_BYTES) {
-      toast(`“${file.name}” is too large (10 MB limit)`, 'error');
+    if (drafts.length >= MAX_ATTACHMENTS_PER_PROMPT) {
+      toast(
+        `You can attach at most ${MAX_ATTACHMENTS_PER_PROMPT} files`,
+        'error',
+      );
+      break;
+    }
+    if (file.size > MAX_ATTACHMENT_BYTES) {
+      toast(
+        `“${file.name}” is too large (${
+          MAX_ATTACHMENT_BYTES / 1048576
+        } MB limit)`,
+        'error',
+      );
       continue;
     }
     if (

@@ -2,6 +2,10 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { basename, join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import {
+  MAX_ATTACHMENT_BYTES,
+  MAX_ATTACHMENTS_PER_PROMPT,
+} from '../../shared/limits';
 import type {
   AgentSessionList,
   AttachmentRef,
@@ -57,9 +61,6 @@ export interface OpenChatOutcome {
 }
 
 const IDLE_DISPOSE_MS = 10 * 60 * 1000;
-/** Per-file / per-prompt caps for pasted or attached files. */
-export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
-export const MAX_ATTACHMENTS_PER_PROMPT = 10;
 const TEXT_FILE_MAX_BYTES = 256 * 1024;
 const TEXT_FILE_EXTENSIONS =
   /\.(txt|md|markdown|json|jsonc|ya?ml|toml|xml|html?|css|csv|tsv|js|jsx|ts|tsx|mjs|cjs|py|rb|go|rs|java|c|h|cpp|hpp|cs|php|sh|ps1|bat|sql|log|ini|env|vue|svelte)$/i;
@@ -72,9 +73,16 @@ function isTextLike(name: string, mimeType: string): boolean {
   );
 }
 
-function safeAttachmentName(name: string): string {
+const ILLEGAL_FILENAME_CHARS = new RegExp('[<>:"/\\\\|?*]', 'g');
+const CONTROL_CHARS = new RegExp(
+  `[${Array.from({ length: 32 }, (_, i) => `\\u${i.toString(16).padStart(4, '0')}`).join('')}]`,
+  'g',
+);
+
+export function safeAttachmentName(name: string): string {
   const clean = basename(name || 'attachment')
-    .replace(/[<>:\"/\\|?*\u0000-\u001f]/g, '_')
+    .replace(ILLEGAL_FILENAME_CHARS, '_')
+    .replace(CONTROL_CHARS, '_')
     .trim();
   return clean && clean !== '.' && clean !== '..'
     ? clean.slice(0, 180)

@@ -263,10 +263,19 @@ export interface ChatRecord {
   updatedAt: number;
   acpSessionId?: string;
   transcript: TranscriptItem[];
+  /** Steering messages waiting for the current turn to finish. */
+  queuedPrompts?: QueuedPromptInput[];
   configOptions?: ConfigOption[];
   availableCommands?: AvailableCommand[];
   modes?: SessionModeState;
   usage?: SessionUsage;
+}
+
+/** A steering message persisted with the chat so restarts do not lose it. */
+export interface QueuedPromptInput {
+  id: string;
+  text: string;
+  attachments: PromptAttachmentInput[];
 }
 
 export interface CustomAgentInput {
@@ -468,6 +477,8 @@ export interface AgentControlApi {
     text: string,
     attachments?: PromptAttachmentInput[],
   ): Promise<void>;
+  /** Persist the steering queue for a chat. */
+  setQueuedPrompts(chatId: string, prompts: QueuedPromptInput[]): Promise<void>;
   cancelPrompt(chatId: string): Promise<void>;
   respondPermission(input: {
     chatId: string;

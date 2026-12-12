@@ -41,6 +41,8 @@ const api: AgentControlApi = {
   closeChat: (chatId: string) => ipcRenderer.invoke('chat:close', chatId),
   sendPrompt: (chatId: string, text: string, attachments) =>
     ipcRenderer.invoke('chat:prompt', { chatId, text, attachments }),
+  setQueuedPrompts: (chatId: string, prompts) =>
+    ipcRenderer.invoke('chat:queue', { chatId, prompts }),
   cancelPrompt: (chatId: string) => ipcRenderer.invoke('chat:cancel', chatId),
   respondPermission: (input) => ipcRenderer.invoke('chat:permission', input),
   setConfigOption: (input) => ipcRenderer.invoke('chat:config', input),

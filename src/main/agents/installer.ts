@@ -9,7 +9,7 @@ import type {
   PreferredPackageManager,
 } from '../../shared/types';
 import { findExecutable } from './detect';
-import { launch } from './launcher';
+import { launch, terminateProcessTree } from './launcher';
 
 interface ManagerDefinition {
   id: PackageManager;
@@ -174,7 +174,7 @@ export class AgentInstaller {
     const state = this.states.get(agentId);
     if (!child || !state) return;
     try {
-      child.kill();
+      terminateProcessTree(child);
     } catch {
       /* ignore */
     }
@@ -274,7 +274,7 @@ export class AgentInstaller {
   shutdown(): void {
     for (const [agentId, child] of this.children) {
       try {
-        child.kill();
+        terminateProcessTree(child);
       } catch {
         /* ignore */
       }

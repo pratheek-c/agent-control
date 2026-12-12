@@ -1,7 +1,7 @@
 import { readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, isAbsolute, join } from 'node:path';
-import { launch } from './launcher';
+import { launch, terminateProcessTree } from './launcher';
 import { BUILTIN_AGENTS } from './registry';
 import type {
   AgentCapabilities,
@@ -132,7 +132,7 @@ function probeVersion(
 
     const timer = setTimeout(() => {
       try {
-        child.kill();
+        terminateProcessTree(child);
       } catch {
         /* ignore */
       }
@@ -185,7 +185,7 @@ export function probeAcp(
       settled = true;
       clearTimeout(timer);
       try {
-        child.kill();
+        terminateProcessTree(child);
       } catch {
         /* ignore */
       }

@@ -42,6 +42,26 @@ export function launch(spec: LaunchSpec): ChildProcess {
   return spawn(spec.command, spec.args, options);
 }
 
+/** Kill a process and, on Windows, its whole tree (npm/pnpm .cmd shims). */
+export function terminateProcessTree(child: ChildProcess): void {
+  if (process.platform === 'win32' && child.pid) {
+    try {
+      spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+      return;
+    } catch {
+      /* fall through */
+    }
+  }
+  try {
+    child.kill();
+  } catch {
+    /* already gone */
+  }
+}
+
 /** Build a shell command line for display / copy-to-clipboard. */
 export function displayCommand(command: string, args: string[]): string {
   const parts = [command, ...args].map((part) =>

@@ -20,6 +20,7 @@ import type {
   TranscriptionProvider,
   ThemePreference,
   PreferredPackageManager,
+  QueuedPromptInput,
 } from '../shared/types';
 
 interface StoreData {
@@ -139,6 +140,16 @@ export class Store {
           ? parsed.chats.map((chat) => ({
               ...chat,
               transcript: Array.isArray(chat.transcript) ? chat.transcript : [],
+              queuedPrompts: Array.isArray(chat.queuedPrompts)
+                ? chat.queuedPrompts.filter((item): item is QueuedPromptInput =>
+                    Boolean(
+                      item &&
+                      typeof item.id === 'string' &&
+                      typeof item.text === 'string' &&
+                      Array.isArray(item.attachments),
+                    ),
+                  )
+                : undefined,
             }))
           : [],
         settings: sanitizeSettings(parsed.settings),
@@ -395,6 +406,12 @@ export class Store {
   deleteChat(id: string): void {
     this.data.chats = this.data.chats.filter((chat) => chat.id !== id);
     this.changed();
+  }
+
+  setQueuedPrompts(id: string, prompts: QueuedPromptInput[]): void {
+    this.updateChat(id, (chat) => {
+      chat.queuedPrompts = prompts.length > 0 ? prompts : undefined;
+    });
   }
 
   /* ---------------------------------------------------------------- */

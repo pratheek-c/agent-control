@@ -8,7 +8,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { TranscriptionSettings } from '../shared/types';
-import { launch } from './agents/launcher';
+import { launch, terminateProcessTree } from './agents/launcher';
 
 interface ProviderConfig {
   label: string;
@@ -214,13 +214,14 @@ async function transcribeLocal(
   }
 }
 
-function cleanTranscript(value: string): string {
+export function cleanTranscript(value: string): string {
   return (
     value
       // Some models emit speaker-diarization tokens such as `<|speaker:0|>`.
       .replace(/<\|[^>]*?\|>/g, ' ')
       .split(/\r?\n/)
-      .filter((line) => !/^\[[\d:.\s>-]+\]/.test(line.trim()))
+      .map((line) => line.replace(/^\[[\d:.\s>-]+\]\s*/, '').trim())
+      .filter(Boolean)
       .join(' ')
       .replace(/\s+/g, ' ')
       .trim()
@@ -267,7 +268,7 @@ function runProcess(
     let stderr = '';
     const timer = setTimeout(() => {
       try {
-        child.kill();
+        terminateProcessTree(child);
       } catch {
         /* ignore */
       }

@@ -1,13 +1,14 @@
 import { BrowserWindow, dialog, ipcMain, shell } from 'electron';
+import {
+  MAX_ATTACHMENT_BYTES,
+  MAX_ATTACHMENTS_PER_PROMPT,
+} from '../shared/limits';
 import type {
   CustomAgentInput,
   PromptAttachmentInput,
+  QueuedPromptInput,
   SettingsPatch,
 } from '../shared/types';
-import {
-  MAX_ATTACHMENTS_PER_PROMPT,
-  MAX_ATTACHMENT_BYTES,
-} from './acp/manager';
 import type { AgentControlApp } from './app';
 
 function requireString(value: unknown, field: string): string {
@@ -260,6 +261,19 @@ export function registerIpc(app: AgentControlApp): void {
         requireString(input?.chatId, 'chatId'),
         requireString(input?.requestId, 'requestId'),
         typeof input?.optionId === 'string' ? input.optionId : null,
+      );
+    },
+  );
+
+  ipcMain.handle(
+    'chat:queue',
+    async (
+      _event,
+      input: { chatId?: string; prompts?: QueuedPromptInput[] },
+    ) => {
+      app.store.setQueuedPrompts(
+        requireString(input?.chatId, 'chatId'),
+        Array.isArray(input?.prompts) ? input.prompts : [],
       );
     },
   );

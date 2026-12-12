@@ -151,3 +151,6 @@ out/
 # Local attachment staging and extracted build artifacts
 .agent-control/
 old-extract/
+
+# Compiled output for node:test
+.test-build/

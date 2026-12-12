@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, relative, resolve } from 'node:path';
@@ -11,7 +11,7 @@ import type {
   PromptContentBlock,
   SessionModeState,
 } from '../../shared/types';
-import { launch } from '../agents/launcher';
+import { launch, terminateProcessTree } from '../agents/launcher';
 import { attachLineReader, JsonRpcPeer } from './jsonrpc';
 import { TerminalManager, type TerminalExitStatus } from './terminals';
 
@@ -527,25 +527,6 @@ export class AcpConnection {
     this.child = null;
     if (!child) return;
 
-    if (process.platform === 'win32' && child.pid) {
-      try {
-        spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
-          stdio: 'ignore',
-          windowsHide: true,
-        });
-      } catch {
-        try {
-          child.kill();
-        } catch {
-          /* ignore */
-        }
-      }
-    } else {
-      try {
-        child.kill('SIGTERM');
-      } catch {
-        /* ignore */
-      }
-    }
+    terminateProcessTree(child);
   }
 }

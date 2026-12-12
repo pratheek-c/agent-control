@@ -5142,3 +5142,39 @@ svg {
 .modal:focus {
   outline: none;
 }
+
+/* ------------------------------------------------------------------ */
+/* Centered transcript and composer controls                           */
+/* ------------------------------------------------------------------ */
+
+.transcript > .thought,
+.transcript > .tool-card,
+.transcript > .plan-card {
+  width: min(760px, 100%);
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.turn,
+.turn-user {
+  justify-content: center;
+}
+
+.turn-agent .turn-content,
+.turn-user .turn-content {
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.composer-bar {
+  justify-content: center;
+  flex-wrap: wrap;
+  row-gap: 8px;
+}
+
+.voice-pill {
+  width: auto;
+  height: 32px;
+  display: inline-flex;
+  flex: none;
+}

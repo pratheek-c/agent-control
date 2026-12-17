@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   readFileSync,
   renameSync,
+  statSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -20,8 +22,14 @@ import type {
   TranscriptionProvider,
   ThemePreference,
   PreferredPackageManager,
+  PermissionRule,
+  PromptSnippet,
   QueuedPromptInput,
+  SearchHit,
+  StoredChatFlags,
 } from '../shared/types';
+
+export const STORE_VERSION = 2;
 
 interface StoreData {
   version: number;
@@ -32,7 +40,7 @@ interface StoreData {
 }
 
 const EMPTY: StoreData = {
-  version: 1,
+  version: STORE_VERSION,
   customAgents: [],
   projects: [],
   chats: [],
@@ -41,6 +49,14 @@ const EMPTY: StoreData = {
     theme: 'system',
     packageManager: 'auto',
     voiceAutoSend: false,
+    density: 'comfortable',
+    fontScale: 1,
+    reduceTransparency: false,
+    notifications: true,
+    permissionRules: [],
+    promptSnippets: [],
+    favoriteAgents: [],
+    agentOverrides: {},
     transcription: {
       provider: 'openai',
       model: 'gpt-4o-mini-transcribe',
@@ -70,7 +86,65 @@ function sanitizeSettings(value: unknown): AppSettings {
     ? (transcription.provider as TranscriptionProvider)
     : defaults.transcription.provider;
 
+  const rules: PermissionRule[] = Array.isArray(
+    (input as { permissionRules?: unknown }).permissionRules,
+  )
+    ? ((input as { permissionRules: unknown[] }).permissionRules.filter(
+        (r): r is PermissionRule =>
+          Boolean(
+            r &&
+            typeof r === 'object' &&
+            typeof (r as PermissionRule).id === 'string',
+          ),
+      ) as PermissionRule[])
+    : defaults.permissionRules;
+  const snippets: PromptSnippet[] = Array.isArray(
+    (input as { promptSnippets?: unknown }).promptSnippets,
+  )
+    ? ((input as { promptSnippets: unknown[] }).promptSnippets.filter(
+        (s): s is PromptSnippet =>
+          Boolean(
+            s &&
+            typeof s === 'object' &&
+            typeof (s as PromptSnippet).id === 'string' &&
+            typeof (s as PromptSnippet).text === 'string',
+          ),
+      ) as PromptSnippet[])
+    : defaults.promptSnippets;
   return {
+    density:
+      (input as { density?: string }).density === 'compact'
+        ? 'compact'
+        : 'comfortable',
+    fontScale: Math.min(
+      1.4,
+      Math.max(
+        0.8,
+        typeof (input as { fontScale?: unknown }).fontScale === 'number'
+          ? (input as { fontScale: number }).fontScale
+          : 1,
+      ),
+    ),
+    reduceTransparency: Boolean(
+      (input as { reduceTransparency?: unknown }).reduceTransparency,
+    ),
+    notifications:
+      (input as { notifications?: unknown }).notifications !== false,
+    permissionRules: rules,
+    promptSnippets: snippets,
+    favoriteAgents: Array.isArray(
+      (input as { favoriteAgents?: unknown }).favoriteAgents,
+    )
+      ? ((input as { favoriteAgents: unknown[] }).favoriteAgents.filter(
+          (v): v is string => typeof v === 'string',
+        ) as string[])
+      : [],
+    agentOverrides:
+      (input as { agentOverrides?: unknown }).agentOverrides &&
+      typeof (input as { agentOverrides?: unknown }).agentOverrides === 'object'
+        ? ((input as { agentOverrides: Record<string, unknown> })
+            .agentOverrides as AppSettings['agentOverrides'])
+        : {},
     autoApprove:
       input.autoApprove && typeof input.autoApprove === 'object'
         ? { ...input.autoApprove }
@@ -105,6 +179,30 @@ function sanitizeSettings(value: unknown): AppSettings {
 }
 
 export class Store {
+  /** Optional secret protector (Electron safeStorage), wired by the app. */
+  private protectSecret: ((plain: string) => string) | null = null;
+  private unprotectSecret: ((stored: string) => string) | null = null;
+  setSecretProtector(
+    protect: (plain: string) => string,
+    unprotect: (stored: string) => string,
+  ): void {
+    this.protectSecret = protect;
+    this.unprotectSecret = unprotect;
+    // The file was loaded in the constructor before a protector existed;
+    // decrypt any enc:v1 key now that we can.
+    try {
+      const raw = readFileSync(this.file, 'utf8');
+      const parsed = JSON.parse(raw) as Partial<StoreData>;
+      const stored = parsed.settings?.transcription?.apiKey ?? '';
+      if (stored.startsWith('enc:v1:')) {
+        this.data.settings.transcription.apiKey = unprotect(
+          stored.slice('enc:v1:'.length),
+        );
+      }
+    } catch {
+      /* no encrypted key on disk yet */
+    }
+  }
   private data: StoreData = structuredClone(EMPTY);
   private readonly file: string;
   private saveTimer: NodeJS.Timeout | null = null;
@@ -130,8 +228,10 @@ export class Store {
     try {
       const raw = readFileSync(this.file, 'utf8');
       const parsed = JSON.parse(raw) as Partial<StoreData>;
+      // v1 -> v2 migration: new settings sections get defaults via
+      // sanitizeSettings below; pinned/archived default to undefined.
       this.data = {
-        version: 1,
+        version: STORE_VERSION,
         customAgents: Array.isArray(parsed.customAgents)
           ? parsed.customAgents
           : [],
@@ -154,6 +254,16 @@ export class Store {
           : [],
         settings: sanitizeSettings(parsed.settings),
       };
+      const storedKey = this.data.settings.transcription.apiKey;
+      if (storedKey.startsWith('enc:v1:') && this.unprotectSecret) {
+        try {
+          this.data.settings.transcription.apiKey = this.unprotectSecret(
+            storedKey.slice('enc:v1:'.length),
+          );
+        } catch {
+          this.data.settings.transcription.apiKey = '';
+        }
+      }
     } catch (error) {
       console.error('[store] failed to read store, starting fresh', error);
       try {
@@ -171,12 +281,29 @@ export class Store {
     }
     try {
       mkdirSync(this.directory, { recursive: true });
+      // Rolling backup of the previous good file before overwrite.
+      if (existsSync(this.file)) {
+        try {
+          copyFileSync(this.file, `${this.file}.bak`);
+        } catch {
+          /* ignore */
+        }
+      }
       const temp = `${this.file}.tmp`;
-      writeFileSync(temp, JSON.stringify(this.data, null, 2), 'utf8');
+      const payload = structuredClone(this.data);
+      const plainKey = payload.settings.transcription.apiKey;
+      if (plainKey && !plainKey.startsWith('enc:v1:') && this.protectSecret) {
+        try {
+          payload.settings.transcription.apiKey = `enc:v1:${this.protectSecret(plainKey)}`;
+        } catch {
+          /* keep plaintext if the OS keystore is unavailable */
+        }
+      }
+      writeFileSync(temp, JSON.stringify(payload, null, 2), 'utf8');
       try {
         renameSync(temp, this.file);
       } catch {
-        writeFileSync(this.file, JSON.stringify(this.data, null, 2), 'utf8');
+        writeFileSync(this.file, JSON.stringify(payload, null, 2), 'utf8');
         try {
           unlinkSync(temp);
         } catch {
@@ -253,6 +380,39 @@ export class Store {
     if (typeof patch.voiceAutoSend === 'boolean') {
       this.data.settings.voiceAutoSend = patch.voiceAutoSend;
     }
+    if (patch.density === 'compact' || patch.density === 'comfortable') {
+      this.data.settings.density = patch.density;
+    }
+    if (typeof patch.fontScale === 'number') {
+      this.data.settings.fontScale = Math.min(
+        1.4,
+        Math.max(0.8, patch.fontScale),
+      );
+    }
+    if (typeof patch.reduceTransparency === 'boolean') {
+      this.data.settings.reduceTransparency = patch.reduceTransparency;
+    }
+    if (typeof patch.notifications === 'boolean') {
+      this.data.settings.notifications = patch.notifications;
+    }
+    if (Array.isArray(patch.permissionRules)) {
+      this.data.settings.permissionRules = patch.permissionRules.filter(
+        (r) => r && typeof r.id === 'string',
+      );
+    }
+    if (Array.isArray(patch.promptSnippets)) {
+      this.data.settings.promptSnippets = patch.promptSnippets.filter(
+        (s) => s && typeof s.id === 'string' && typeof s.text === 'string',
+      );
+    }
+    if (Array.isArray(patch.favoriteAgents)) {
+      this.data.settings.favoriteAgents = patch.favoriteAgents.filter(
+        (v) => typeof v === 'string',
+      );
+    }
+    if (patch.agentOverrides && typeof patch.agentOverrides === 'object') {
+      this.data.settings.agentOverrides = patch.agentOverrides;
+    }
     if (patch.transcription && typeof patch.transcription === 'object') {
       const target = this.data.settings.transcription;
       const source = patch.transcription;
@@ -300,6 +460,8 @@ export class Store {
           updatedAt: chat.updatedAt,
           status: statusFor(chat.id),
           hasSession: Boolean(chat.acpSessionId),
+          pinned: chat.pinned,
+          archived: chat.archived,
           preview: last && 'text' in last ? last.text.slice(0, 120) : undefined,
         };
       })
@@ -478,5 +640,138 @@ export class Store {
   setAutoApprove(agentId: string, enabled: boolean): void {
     this.data.settings.autoApprove[agentId] = enabled;
     this.changed();
+  }
+
+  /** True when a scoped permission rule should auto-approve this request. */
+  permissionAllowedByRule(input: {
+    agentId: string;
+    projectPath?: string;
+    kind?: string;
+    title?: string;
+  }): boolean {
+    const title = (input.title ?? '').toLowerCase();
+    return this.data.settings.permissionRules.some((rule) => {
+      if (rule.agentId && rule.agentId !== input.agentId) return false;
+      if (rule.projectPath && rule.projectPath !== input.projectPath)
+        return false;
+      if (rule.kind && rule.kind !== input.kind) return false;
+      if (
+        rule.titleIncludes &&
+        !title.includes(rule.titleIncludes.toLowerCase())
+      )
+        return false;
+      return true;
+    });
+  }
+
+  setChatFlags(id: string, flags: StoredChatFlags): void {
+    const chat = this.findChat(id);
+    if (!chat) return;
+    if (typeof flags.pinned === 'boolean') chat.pinned = flags.pinned;
+    if (typeof flags.archived === 'boolean') chat.archived = flags.archived;
+    this.changed();
+  }
+
+  setProjectFlags(id: string, flags: StoredChatFlags): void {
+    const project = this.findProject(id);
+    if (!project) return;
+    if (typeof flags.pinned === 'boolean') project.pinned = flags.pinned;
+    if (typeof flags.archived === 'boolean') project.archived = flags.archived;
+    this.changed();
+  }
+
+  forkChat(id: string): ChatRecord {
+    const source = this.findChat(id);
+    if (!source) throw new Error('Chat not found');
+    const fork: ChatRecord = {
+      ...structuredClone(source),
+      id: randomUUID(),
+      title: `${source.title} (fork)`,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      acpSessionId: undefined,
+      queuedPrompts: undefined,
+      pinned: false,
+      archived: false,
+    };
+    this.data.chats.push(fork);
+    this.changed();
+    return fork;
+  }
+
+  /** Drop the item at `itemId` and everything after it (edit-and-resend). */
+  truncateChatFrom(id: string, itemId: string): ChatRecord {
+    const chat = this.findChat(id);
+    if (!chat) throw new Error('Chat not found');
+    const index = chat.transcript.findIndex((item) => item.id === itemId);
+    if (index >= 0) chat.transcript = chat.transcript.slice(0, index);
+    chat.queuedPrompts = undefined;
+    this.changed();
+    return this.findChat(id)!;
+  }
+
+  clearTranscripts(): void {
+    for (const chat of this.data.chats) {
+      chat.transcript = [];
+      chat.acpSessionId = undefined;
+      chat.queuedPrompts = undefined;
+    }
+    this.changed();
+  }
+
+  searchChats(query: string): SearchHit[] {
+    const needle = query.trim().toLowerCase();
+    if (!needle) return [];
+    const hits: SearchHit[] = [];
+    for (const chat of this.data.chats) {
+      const project = this.findProject(chat.projectId);
+      for (const item of chat.transcript) {
+        const text =
+          'text' in item && typeof item.text === 'string'
+            ? item.text
+            : item.kind === 'tool'
+              ? `${item.title}\n${item.content ?? ''}`
+              : '';
+        const at = text.toLowerCase().indexOf(needle);
+        if (at < 0) continue;
+        const start = Math.max(0, at - 60);
+        hits.push({
+          chatId: chat.id,
+          itemId: item.id,
+          title: chat.title,
+          agentId: chat.agentId,
+          projectPath: project?.path,
+          snippet: text
+            .slice(start, at + needle.length + 80)
+            .replace(/\s+/g, ' '),
+          at: item.at,
+        });
+        if (hits.length >= 200) return hits;
+      }
+    }
+    return hits.sort((a, b) => b.at - a.at);
+  }
+
+  storageStats(): {
+    fileBytes: number;
+    chats: number;
+    projects: number;
+    transcriptItems: number;
+  } {
+    let fileBytes = 0;
+    try {
+      fileBytes = statSync(this.file).size;
+    } catch {
+      fileBytes = 0;
+    }
+    return {
+      fileBytes,
+      chats: this.data.chats.length,
+      projects: this.data.projects.length,
+      transcriptItems: this.data.chats.reduce(
+        (n, c) => n + c.transcript.length,
+        0,
+      ),
+    };
   }
 }

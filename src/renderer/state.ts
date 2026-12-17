@@ -77,6 +77,29 @@ export interface UiState {
   /** Current filter text inside the inline popup. */
   popupQuery: string;
   loadingChat: boolean;
+  /** Open chat tabs (chat ids, in order). */
+  openTabs: string[];
+  /** Chats with activity while not open. */
+  unreadChats: Set<string>;
+  /** Pending permission prompts for chats that are not open. */
+  pendingPermissions: Map<string, PermissionPrompt>;
+  sidebarCollapsed: boolean;
+  sidebarWidth: number;
+  focusMode: boolean;
+  showArchived: boolean;
+  sidebarQuery: string;
+  /** How many transcript items to render from the end (long chats). */
+  transcriptWindow: number;
+  pendingHighlight: string;
+  promptHistoryIndex: number | null;
+  terminalOpen: boolean;
+  gitByPath: Record<
+    string,
+    { branch?: string; dirtyCount: number; isRepo: boolean }
+  >;
+  startersByPath: Record<string, string[]>;
+  agentFilterMode: 'all' | 'installed' | 'available' | 'custom' | 'favorites';
+  agentSort: 'name' | 'installed' | 'recent';
 }
 
 export interface QueuedPrompt {
@@ -98,7 +121,28 @@ export const state: UiState = {
   activePopup: null,
   popupQuery: '',
   loadingChat: false,
+  openTabs: [],
+  unreadChats: new Set(),
+  pendingPermissions: new Map(),
+  sidebarCollapsed: false,
+  sidebarWidth: 300,
+  focusMode: false,
+  showArchived: false,
+  sidebarQuery: '',
+  transcriptWindow: 120,
+  pendingHighlight: '',
+  promptHistoryIndex: null,
+  terminalOpen: false,
+  gitByPath: {},
+  startersByPath: {},
+  agentFilterMode: 'all',
+  agentSort: 'name',
 };
+
+export function touchTab(chatId: string): void {
+  state.openTabs = [chatId, ...state.openTabs.filter((id) => id !== chatId)];
+  state.unreadChats.delete(chatId);
+}
 
 export function currentAgent(): DetectedAgent | undefined {
   const view = state.view;

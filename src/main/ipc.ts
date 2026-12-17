@@ -204,6 +204,7 @@ export function registerIpc(app: AgentControlApp): void {
         chatId?: string;
         text?: string;
         attachments?: PromptAttachmentInput[];
+        resources?: string[];
       },
     ) => {
       const rawAttachments = Array.isArray(input?.attachments)
@@ -239,10 +240,19 @@ export function registerIpc(app: AgentControlApp): void {
           };
         },
       );
+      const resources = Array.isArray(input?.resources)
+        ? input.resources
+            .filter(
+              (r): r is string =>
+                typeof r === 'string' && r.length > 0 && r.length <= 500,
+            )
+            .slice(0, 20)
+        : [];
       await app.manager.sendPrompt(
         requireString(input?.chatId, 'chatId'),
         typeof input?.text === 'string' ? input.text : '',
         attachments,
+        resources,
       );
     },
   );
@@ -311,6 +321,98 @@ export function registerIpc(app: AgentControlApp): void {
     if (!patch || typeof patch !== 'object')
       throw new Error('Invalid settings');
     return app.updateSettings(patch);
+  });
+
+  ipcMain.handle('chats:search', (_e, q: unknown) =>
+    app.searchChats(typeof q === 'string' ? q : ''),
+  );
+  ipcMain.handle(
+    'project:files',
+    (_e, input: { projectId?: string; path?: string; query?: string }) =>
+      app.listProjectFiles({
+        projectId:
+          typeof input?.projectId === 'string' ? input.projectId : undefined,
+        path: typeof input?.path === 'string' ? input.path : undefined,
+        query: typeof input?.query === 'string' ? input.query : undefined,
+      }),
+  );
+  ipcMain.handle('project:git', (_e, path: unknown) =>
+    app.gitInfo(requireString(path, 'path')),
+  );
+  ipcMain.handle('project:starters', (_e, path: unknown) =>
+    app.starterPrompts(requireString(path, 'path')),
+  );
+  ipcMain.handle('stats:usage', () => app.usageStats());
+  ipcMain.handle('app:diagnostics', () => app.diagnostics());
+  ipcMain.handle('app:update-check', () => app.checkForUpdates());
+  ipcMain.handle('agents:version', (_e, agentId: unknown) =>
+    app.checkAgentVersion(requireString(agentId, 'agentId')),
+  );
+  ipcMain.handle('agents:update', (_e, agentId: unknown) =>
+    app.updateAgent(requireString(agentId, 'agentId')),
+  );
+  ipcMain.handle('agents:uninstall', (_e, agentId: unknown) =>
+    app.uninstallAgent(requireString(agentId, 'agentId')),
+  );
+  ipcMain.handle('chat:fork', (_e, chatId: unknown) =>
+    app.forkChat(requireString(chatId, 'chatId')),
+  );
+  ipcMain.handle(
+    'chat:truncate',
+    (_e, input: { chatId?: string; itemId?: string }) =>
+      app.truncateChatFrom(
+        requireString(input?.chatId, 'chatId'),
+        requireString(input?.itemId, 'itemId'),
+      ),
+  );
+  ipcMain.handle(
+    'chat:flags',
+    (
+      _e,
+      input: {
+        chatId?: string;
+        flags?: { pinned?: boolean; archived?: boolean };
+      },
+    ) => {
+      app.store.setChatFlags(requireString(input?.chatId, 'chatId'), {
+        pinned:
+          typeof input?.flags?.pinned === 'boolean'
+            ? input.flags.pinned
+            : undefined,
+        archived:
+          typeof input?.flags?.archived === 'boolean'
+            ? input.flags.archived
+            : undefined,
+      });
+      return app.snapshot();
+    },
+  );
+  ipcMain.handle(
+    'project:flags',
+    (
+      _e,
+      input: {
+        projectId?: string;
+        flags?: { pinned?: boolean; archived?: boolean };
+      },
+    ) => {
+      app.store.setProjectFlags(requireString(input?.projectId, 'projectId'), {
+        pinned:
+          typeof input?.flags?.pinned === 'boolean'
+            ? input.flags.pinned
+            : undefined,
+        archived:
+          typeof input?.flags?.archived === 'boolean'
+            ? input.flags.archived
+            : undefined,
+      });
+      return app.snapshot();
+    },
+  );
+  ipcMain.handle('data:clear-transcripts', () => app.clearTranscripts());
+  ipcMain.handle('data:storage', () => app.storageStats());
+  ipcMain.handle('file:open', async (_e, path: unknown) => {
+    await app.openFile(requireString(path, 'path'));
   });
 
   ipcMain.handle(

@@ -43,14 +43,29 @@ function projectItem(project: ProjectRecord, active: boolean): string {
 
 function chatItem(chat: ChatSummary, active: boolean): string {
   const status = chat.status;
-  return `<div class="chat-item ${active ? 'active' : ''}" data-action="open-chat" data-chat="${escapeAttr(chat.id)}">
+  const unread = state.unreadChats.has(chat.id);
+  const pending = state.pendingPermissions.has(chat.id);
+  return `<div class="chat-item ${active ? 'active' : ''} ${unread ? 'unread' : ''}" data-action="open-chat" data-chat="${escapeAttr(chat.id)}">
     <span class="chat-dot ${status === 'thinking' ? 'busy' : status === 'error' ? 'error' : status === 'ready' ? 'ready' : ''}"></span>
     <span class="chat-copy">
-      <span class="chat-title">${escapeHtml(truncate(chat.title, 42))}</span>
-      <span class="chat-time">${formatRelative(chat.updatedAt)}${status === 'thinking' ? ' · working' : ''}</span>
+      <span class="chat-title">${chat.pinned ? `${icons.pin} ` : ''}${escapeHtml(truncate(chat.title, 42))}</span>
+      <span class="chat-time">${formatRelative(chat.updatedAt)}${status === 'thinking' ? ' · working' : ''}${pending ? ' · permission needed' : unread ? ' · new' : ''}</span>
     </span>
-    <button class="icon-btn tiny danger row-actions" data-action="delete-chat" data-chat="${escapeAttr(chat.id)}" title="Delete chat">${icons.trash}</button>
+    ${pending ? `<span class="chat-badge" title="Permission needed">!</span>` : unread ? `<span class="chat-badge dot-only" aria-label="Unread"></span>` : ''}
+    <button class="icon-btn tiny danger row-actions" data-action="delete-chat" data-chat="${escapeAttr(chat.id)}" title="Delete chat" aria-label="Delete chat">${icons.trash}</button>
   </div>`;
+}
+
+function dateGroupLabel(ts: number): string {
+  const now = new Date();
+  const d = new Date(ts);
+  const startOf = (x: Date) =>
+    new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const diffDays = Math.round((startOf(now) - startOf(d)) / 86400000);
+  if (diffDays <= 0) return 'Today';
+  if (diffDays === 1) return 'Yesterday';
+  if (diffDays < 7) return 'This week';
+  return 'Earlier';
 }
 
 function sidebarBodyHtml(): string {
@@ -58,18 +73,55 @@ function sidebarBodyHtml(): string {
   if (!agent) return '';
   const projects = agentProjects(agent.id);
   const project = currentProject();
-  const chats = project ? projectChats(project.id) : [];
+  const q = state.sidebarQuery.trim().toLowerCase();
+  const visibleProjects = (
+    state.showArchived ? projects : projects.filter((p) => !p.archived)
+  )
+    .filter(
+      (p) =>
+        !q ||
+        p.name.toLowerCase().includes(q) ||
+        p.path.toLowerCase().includes(q),
+    )
+    .sort((a, b) => Number(b.pinned ?? false) - Number(a.pinned ?? false));
+  const allChats = project ? projectChats(project.id) : [];
+  const chats = (
+    state.showArchived ? allChats : allChats.filter((c) => !c.archived)
+  )
+    .filter(
+      (c) =>
+        !q ||
+        c.title.toLowerCase().includes(q) ||
+        (c.preview ?? '').toLowerCase().includes(q),
+    )
+    .sort(
+      (a, b) =>
+        Number(b.pinned ?? false) - Number(a.pinned ?? false) ||
+        b.updatedAt - a.updatedAt,
+    );
   const activeChatId =
     state.view.name === 'agent' ? state.view.chatId : undefined;
 
+  let lastGroup = '';
+  const chatRows = chats
+    .map((chat) => {
+      const g = chat.pinned ? 'Pinned' : dateGroupLabel(chat.updatedAt);
+      const head =
+        g !== lastGroup ? `<div class="chat-group-label">${g}</div>` : '';
+      lastGroup = g;
+      return head + chatItem(chat, chat.id === activeChatId);
+    })
+    .join('');
   return `<div class="sidebar-section">
+      <div class="sidebar-search">${icons.search}<input data-role="sidebar-search" placeholder="Filter projects & chats…" value="${escapeAttr(state.sidebarQuery)}" aria-label="Filter projects and chats"></div>
       <div class="section-head">
         <span>Projects</span>
+        <button class="text-btn" data-action="toggle-archived" title="${state.showArchived ? 'Hide archived' : 'Show archived'}">${state.showArchived ? 'Hide archived' : 'Archived'}</button>
         <button class="text-btn" data-action="new-project">${icons.plus} Folder</button>
       </div>
       <div class="project-list">
-        ${projects.map((item) => projectItem(item, project?.id === item.id)).join('')}
-        ${projects.length === 0 ? '<p class="sidebar-hint">No projects yet. Pick a folder to give the agent a workspace.</p>' : ''}
+        ${visibleProjects.map((item) => projectItem(item, project?.id === item.id)).join('')}
+        ${visibleProjects.length === 0 ? '<p class="sidebar-hint">No projects match. Pick a folder to give the agent a workspace.</p>' : ''}
       </div>
     </div>
     ${
@@ -80,7 +132,7 @@ function sidebarBodyHtml(): string {
               <button class="text-btn" data-action="new-chat" data-project="${escapeAttr(project.id)}">${icons.plus} New</button>
             </div>
             <div class="chat-list">
-              ${chats.map((chat) => chatItem(chat, chat.id === activeChatId)).join('')}
+              ${chatRows}
               ${chats.length === 0 ? '<p class="sidebar-hint">No chats yet in this project.</p>' : ''}
             </div>
           </div>`
@@ -90,7 +142,9 @@ function sidebarBodyHtml(): string {
 
 function sidebarHtml(agent: DetectedAgent): string {
   const command = [agent.command, ...agent.args].join(' ');
-  return `<aside class="sidebar">
+  return `<aside class="sidebar ${state.sidebarCollapsed ? 'collapsed' : ''}" style="width:${state.sidebarWidth}px">
+    <div class="sidebar-resizer" data-role="sidebar-resizer" title="Drag to resize" aria-hidden="true"></div>
+    <button class="icon-btn tiny sidebar-collapse-btn" data-action="toggle-sidebar" title="Toggle sidebar" aria-label="Toggle sidebar">${state.sidebarCollapsed ? icons.chevron : icons.back}</button>
     <div class="sidebar-top">
       <button class="icon-btn" data-action="back-agents" title="All agents">${icons.back}</button>
       ${agentMark(agent, 'sm')}
@@ -245,9 +299,12 @@ export function renderWorkspace(): void {
     return;
   }
 
-  root.innerHTML = `<section class="workspace">
-    ${sidebarHtml(agent)}
-    <main class="main-pane" id="main-pane">${mainPaneHtml(agent)}</main>
+  root.innerHTML = `<section class="workspace ${state.focusMode ? 'focus-mode' : ''}">
+    ${state.focusMode ? '' : sidebarHtml(agent)}
+    <div class="main-column">
+      ${tabsHtml()}
+      <main class="main-pane" id="main-pane">${mainPaneHtml(agent)}</main>
+    </div>
   </section>`;
 
   requestAnimationFrame(() => {
@@ -268,9 +325,19 @@ export function renderWorkspace(): void {
   });
 }
 
+export function tabsHtml(): string {
+  if (!state.openTabs.length) return '';
+  const titleOf = (id: string) =>
+    state.snapshot?.chats.find((c) => c.id === id)?.title ?? 'Chat';
+  const activeId = state.view.name === 'agent' ? state.view.chatId : undefined;
+  return `<div class="chat-tabs" data-role="tabs" role="tablist">${state.openTabs.map((id) => `<span class="chat-tab ${id === activeId ? 'active' : ''}" role="tab" aria-selected="${id === activeId}"><button type="button" class="chat-tab-title" data-action="open-chat" data-chat="${escapeAttr(id)}">${state.unreadChats.has(id) ? '● ' : ''}${escapeHtml(truncate(titleOf(id), 28))}</button><button type="button" class="icon-btn tiny" data-action="close-tab" data-chat="${escapeAttr(id)}" aria-label="Close tab">${icons.close}</button></span>`).join('')}</div>`;
+}
+
 export function refreshSidebar(): void {
   const body = document.getElementById('sidebar-body');
   if (body) body.innerHTML = sidebarBodyHtml();
+  const tabs = document.querySelector('[data-role="tabs"]');
+  if (tabs) tabs.outerHTML = tabsHtml();
 }
 
 export function refreshMainPane(): void {

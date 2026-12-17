@@ -91,14 +91,83 @@ export function statusLabel(status: string): string {
 /* Markdown                                                           */
 /* ------------------------------------------------------------------ */
 
+const CODE_KEYWORDS =
+  /^(const|let|var|function|return|if|else|for|while|do|switch|case|break|continue|new|class|extends|import|from|export|default|async|await|try|catch|finally|throw|typeof|instanceof|in|of|void|delete|yield|static|get|set|public|private|protected|interface|type|enum|namespace|def|print|lambda|with|as|pass|raise|None|True|False|fn|pub|struct|impl|mut|match|use|mod|go|func|package|var|chan|select|defer|map|range|nil|true|false|null|undefined|this|super|package|echo|then|fi|done|local|readonly)$/;
+
+/** Dependency-free syntax highlighter: escapes everything, wraps tokens. */
+export function highlightCode(code: string): string {
+  const clean = code.replace(/\n$/, '');
+  const pattern =
+    /(\/\/[^\n]*|\/\*[\s\S]*?\*\/|#[^\n]*|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`|\b\d[\w.]*\b|[A-Za-z_$][\w$]*)/g;
+  let out = '';
+  let last = 0;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(clean)) !== null) {
+    out += escapeHtml(clean.slice(last, match.index));
+    const token = match[0];
+    const first = token[0];
+    if (first === '/' || first === '#') {
+      out += `<span class="tok-c">${escapeHtml(token)}</span>`;
+    } else if (first === '"' || first === "'" || first === '`') {
+      out += `<span class="tok-s">${escapeHtml(token)}</span>`;
+    } else if (/^\d/.test(token)) {
+      out += `<span class="tok-n">${escapeHtml(token)}</span>`;
+    } else if (CODE_KEYWORDS.test(token)) {
+      out += `<span class="tok-k">${escapeHtml(token)}</span>`;
+    } else {
+      out += escapeHtml(token);
+    }
+    last = match.index + token.length;
+    if (token.length === 0) pattern.lastIndex += 1;
+  }
+  out += escapeHtml(clean.slice(last));
+  return out;
+}
+
+/** Render unified-diff-looking text with add/del/file line classes. */
+export function renderDiffLines(text: string): string {
+  return text
+    .split('\n')
+    .map((line) => {
+      let cls = 'diff-line';
+      if (line.startsWith('+') && !line.startsWith('+++')) cls += ' diff-add';
+      else if (line.startsWith('-') && !line.startsWith('---'))
+        cls += ' diff-del';
+      else if (
+        line.startsWith('@@') ||
+        line.startsWith('---') ||
+        line.startsWith('+++')
+      )
+        cls += ' diff-hunk';
+      else if (
+        /^\S.*\.(ts|tsx|js|jsx|py|go|rs|md|json|css|html?)$/.test(
+          line.trim(),
+        ) &&
+        !line.startsWith(' ') &&
+        !line.startsWith('+') &&
+        !line.startsWith('-')
+      )
+        cls += ' diff-file';
+      return `<span class="${cls}">${escapeHtml(line) || ' '}</span>`;
+    })
+    .join('');
+}
+
+export function looksLikeDiff(text: string): boolean {
+  const lines = text.split('\n').filter((l) => l.trim());
+  if (lines.length < 2) return false;
+  const marked = lines.filter(
+    (l) => /^[+-]/.test(l) || l.startsWith('@@'),
+  ).length;
+  return marked >= 2 && marked >= Math.floor(lines.length * 0.4);
+}
+
 function renderCodeBlock(language: string, code: string): string {
   const lang = language.trim().slice(0, 24);
   const label = lang
     ? `<span class="code-lang">${escapeHtml(lang)}</span>`
     : '';
-  return `<div class="code-block">${label}<pre><code>${escapeHtml(
-    code.replace(/\n$/, ''),
-  )}</code></pre></div>`;
+  return `<div class="code-block">${label}<button type="button" class="code-copy" data-action="copy-code" aria-label="Copy code">${icons.copy}</button><pre><code>${highlightCode(code)}</code></pre></div>`;
 }
 
 function inlineMarkdown(text: string): string {
@@ -280,6 +349,17 @@ export function renderMarkdown(input: string): string {
       continue;
     }
 
+    const taskMatch = /^(?:[-*+])\s+\[([ xX])\]\s+(.*)$/.exec(trimmed);
+    if (taskMatch) {
+      flushParagraph();
+      if (!list) list = { ordered: false, items: [] };
+      const checked = taskMatch[1].toLowerCase() === 'x' ? 'checked' : '';
+      list.items.push(
+        `<input type="checkbox" disabled ${checked}> ${inlineMarkdown(taskMatch[2])}`,
+      );
+      continue;
+    }
+
     const listMatch = /^(?:([-*+])|(\d+)\.)\s+(.*)$/.exec(trimmed);
     if (listMatch) {
       flushParagraph();
@@ -408,6 +488,19 @@ export const icons = {
   history: svg(
     '<path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/><path d="M12 8v4l3 2"/>',
   ),
+  search2: svg('<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/>'),
+  pin: svg('<path d="M12 17v5"/><path d="M9 3h6l-1 7 3 3H7l3-3z"/>'),
+  download2: svg(
+    '<path d="M12 3v12"/><path d="M7 11l5 5 5-5"/><path d="M4 21h16"/>',
+  ),
+  split: svg(
+    '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/>',
+  ),
+  git: svg(
+    '<circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="8" r="2.5"/><path d="M6 8.5v7M18 10.5c0 4-6 3-9 5"/>',
+  ),
+  expand: svg('<path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/>'),
+  collapse: svg('<path d="M21 3v6M3 21v-6M21 3l-7 7M3 21l7-7"/>'),
   chevronDown: svg('<path d="M6 9l6 6 6-6"/>'),
   /** App mark traced from the brand sheet: clay star inside a peach orbit. */
   logo: `<svg viewBox="0 0 96 80" fill="none" aria-hidden="true">
@@ -434,6 +527,8 @@ export function toast(
   if (!root) return;
   const element = document.createElement('div');
   element.className = `toast toast-${tone}`;
+  element.setAttribute('role', 'status');
+  element.setAttribute('aria-live', 'polite');
   element.textContent = message;
   root.appendChild(element);
   requestAnimationFrame(() => element.classList.add('visible'));
@@ -446,14 +541,45 @@ export function toast(
   );
 }
 
+let lastFocusedBeforeModal: HTMLElement | null = null;
+let modalKeyHandler: ((event: KeyboardEvent) => void) | null = null;
+
 export function openModal(content: string): HTMLElement {
   const root = document.getElementById('modal-root');
   if (!root) throw new Error('Modal root missing');
-  root.innerHTML = `<div class="modal-backdrop"><div class="modal" role="dialog" aria-modal="true" tabindex="-1">${content}</div></div>`;
+  lastFocusedBeforeModal =
+    document.activeElement instanceof HTMLElement
+      ? document.activeElement
+      : null;
+  root.innerHTML = `<div class="modal-backdrop"><div class="modal" role="dialog" aria-modal="true" aria-label="Dialog" tabindex="-1">${content}</div></div>`;
   const backdrop = root.firstElementChild as HTMLElement;
   backdrop.addEventListener('mousedown', (event) => {
     if (event.target === backdrop) closeModal();
   });
+  // Simple focus trap: keep Tab cycling inside the dialog.
+  if (modalKeyHandler)
+    document.removeEventListener('keydown', modalKeyHandler, true);
+  modalKeyHandler = (event: KeyboardEvent) => {
+    if (event.key !== 'Tab') return;
+    const dialog = root.querySelector<HTMLElement>('.modal');
+    if (!dialog) return;
+    const focusable = [
+      ...dialog.querySelectorAll<HTMLElement>(
+        'button, input, select, textarea, a[href], [tabindex]:not([tabindex="-1"])',
+      ),
+    ].filter((el) => !el.hasAttribute('disabled'));
+    if (focusable.length === 0) return;
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  };
+  document.addEventListener('keydown', modalKeyHandler, true);
   const firstField = root.querySelector<HTMLElement>('input, textarea, select');
   const dialog = root.querySelector<HTMLElement>('.modal');
   setTimeout(() => (firstField ?? dialog)?.focus(), 30);
@@ -463,6 +589,12 @@ export function openModal(content: string): HTMLElement {
 export function closeModal(): void {
   const root = document.getElementById('modal-root');
   if (root) root.innerHTML = '';
+  if (modalKeyHandler) {
+    document.removeEventListener('keydown', modalKeyHandler, true);
+    modalKeyHandler = null;
+  }
+  lastFocusedBeforeModal?.focus?.();
+  lastFocusedBeforeModal = null;
 }
 
 export async function copyText(text: string): Promise<void> {

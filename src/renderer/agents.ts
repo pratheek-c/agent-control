@@ -71,10 +71,14 @@ function agentCard(agent: DetectedAgent): string {
       : `<span class="chip chip-warn" title="${escapeAttr(probe.error ?? 'ACP probe failed')}">${icons.alert} Check ACP</span>`
     : '';
 
+  const fav = (state.snapshot?.settings.favoriteAgents ?? []).includes(
+    agent.id,
+  );
   return `
     <article class="agent-card" data-action="open-agent" data-agent="${escapeAttr(agent.id)}" style="--accent:${escapeAttr(agent.color)};--accent-soft:${escapeAttr(agent.color)}1f">
       <div class="agent-card-top">
         ${agentMark(agent)}
+        <button type="button" class="icon-btn tiny ${fav ? 'active' : ''}" data-action="toggle-favorite-agent" data-agent="${escapeAttr(agent.id)}" title="${fav ? 'Remove from favorites' : 'Add to favorites'}" aria-label="Toggle favorite">${icons.pin}</button>
         <span class="status-pill online"><i></i>Installed</span>
       </div>
       <h3>${escapeHtml(agent.name)}</h3>
@@ -122,12 +126,50 @@ function renderContent(): string {
   }
 
   const filter = state.agentFilter.trim();
-  const detected = snapshot.agents.filter(
-    (agent) => agent.detected && matches(agent, filter),
+  const favs = snapshot.settings.favoriteAgents;
+  const modeOk = (agent: DetectedAgent) => {
+    switch (state.agentFilterMode) {
+      case 'installed':
+        return agent.detected;
+      case 'available':
+        return !agent.detected;
+      case 'custom':
+        return agent.source === 'custom';
+      case 'favorites':
+        return favs.includes(agent.id);
+      default:
+        return true;
+    }
+  };
+  const sortAgents = (list: DetectedAgent[]) =>
+    [...list].sort((a, b) => {
+      const favDiff = Number(favs.includes(b.id)) - Number(favs.includes(a.id));
+      if (favDiff) return favDiff;
+      if (state.agentSort === 'recent')
+        return (b.lastCheckedAt ?? 0) - (a.lastCheckedAt ?? 0);
+      if (state.agentSort === 'installed')
+        return Number(b.detected) - Number(a.detected);
+      return a.name.localeCompare(b.name);
+    });
+  const detected = sortAgents(
+    snapshot.agents.filter(
+      (agent) => agent.detected && matches(agent, filter) && modeOk(agent),
+    ),
   );
-  const unavailable = snapshot.agents.filter(
-    (agent) => !agent.detected && matches(agent, filter),
+  const unavailable = sortAgents(
+    snapshot.agents.filter(
+      (agent) => !agent.detected && matches(agent, filter) && modeOk(agent),
+    ),
   );
+  const onboarding =
+    snapshot.projects.length === 0
+      ? `<div class="empty-card onboarding-card">
+    <div class="empty-icon">${icons.spark}</div>
+    <h3>Get started in 3 steps</h3>
+    <p>1) Pick a detected agent (or install one below). 2) Open it and choose a project folder. 3) Start a chat — try the connection test if anything looks off.</p>
+    <div class="empty-actions"><button class="btn accent" data-action="rescan">${icons.refresh} Rescan agents</button><button class="btn" data-action="add-agent">${icons.plus} Add custom agent</button></div>
+  </div>`
+      : '';
 
   const detectedSection = detected.length
     ? `<div class="agent-grid">${detected.map(agentCard).join('')}</div>`
@@ -160,7 +202,14 @@ function renderContent(): string {
       </section>`
     : '';
 
-  return detectedSection + unavailableSection;
+  return (
+    onboarding +
+    detectedSection +
+    (state.agentFilterMode === 'installed' ||
+    state.agentFilterMode === 'favorites'
+      ? ''
+      : unavailableSection)
+  );
 }
 
 function renderStats(): string {
@@ -189,6 +238,10 @@ export function renderAgentsView(): void {
         <div class="hero-stats" id="agents-stats">${renderStats()}</div>
       </header>
 
+      <div class="agent-filter-row" role="group" aria-label="Filter agents">
+        ${(['all', 'installed', 'available', 'custom', 'favorites'] as const).map((m) => `<button class="chip ${state.agentFilterMode === m ? 'chip-ok' : ''}" data-action="set-agent-filter" data-mode="${m}">${m[0].toUpperCase() + m.slice(1)}</button>`).join('')}
+        <label class="muted">Sort <select data-role="agent-sort" aria-label="Sort agents"><option value="name" ${state.agentSort === 'name' ? 'selected' : ''}>Name</option><option value="installed" ${state.agentSort === 'installed' ? 'selected' : ''}>Installed first</option><option value="recent" ${state.agentSort === 'recent' ? 'selected' : ''}>Recently checked</option></select></label>
+      </div>
       <div class="toolbar">
         <label class="search-box">
           ${icons.search}
@@ -302,6 +355,14 @@ export function agentSetupModalHtml(agent: DetectedAgent): string {
     </div>
     <p class="modal-sub">${escapeHtml(agent.description)}</p>
     ${installPanelHtml(agent)}
+    ${agent.detected ? `<div class="field"><span class="field-label">Manage</span><div class="install-row"><button class="btn ghost" data-action="agent-version-check" data-agent="${escapeAttr(agent.id)}">Check for update</button><button class="btn ghost" data-action="agent-update" data-agent="${escapeAttr(agent.id)}">Update</button><button class="btn danger" data-action="agent-uninstall" data-agent="${escapeAttr(agent.id)}">Uninstall</button><span class="muted" data-role="version-result"></span></div><p class="field-hint">If this agent asks you to log in, run <code>${escapeHtml(agent.command)} auth login</code> (or <code>${escapeHtml(agent.command)} login</code>) in a terminal first.</p></div>` : ''}
+    <div class="field"><span class="field-label">Launch overrides</span><form data-role="override-form" data-agent="${escapeAttr(agent.id)}"><label class="field"><span class="field-label">Arguments (replace, space-separated)</span><input name="args" value="${escapeAttr((state.snapshot?.settings.agentOverrides[agent.id]?.args ?? []).join(' '))}" placeholder="${escapeAttr(agent.args.join(' '))}" spellcheck="false"></label><label class="field"><span class="field-label">Environment (one KEY=value per line)</span><textarea name="env" rows="3" spellcheck="false">${escapeHtml(
+      Object.entries(
+        state.snapshot?.settings.agentOverrides[agent.id]?.env ?? {},
+      )
+        .map(([k, v]) => `${k}=${v}`)
+        .join('\n'),
+    )}</textarea></label><button type="submit" class="btn ghost">Save overrides</button> <span class="field-hint">Applies on next launch; blank args keep the default <code>${escapeHtml(agent.args.join(' '))}</code>.</span></form></div>
     <div class="field">
       <span class="field-label">ACP command</span>
       <div class="copy-line"><code>${escapeHtml(commandLine)}</code><button class="icon-btn" data-action="copy-text" data-text="${escapeAttr(commandLine)}" title="Copy">${icons.copy}</button></div>

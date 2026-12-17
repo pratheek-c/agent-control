@@ -95,6 +95,8 @@ export interface ProjectRecord {
   lastOpenedAt: number;
   /** Set by the main process when the folder no longer exists. */
   missing?: boolean;
+  pinned?: boolean;
+  archived?: boolean;
 }
 
 export type ChatStatus =
@@ -115,6 +117,78 @@ export interface ChatSummary {
   status: ChatStatus;
   hasSession: boolean;
   preview?: string;
+  pinned?: boolean;
+  archived?: boolean;
+}
+
+export interface PermissionRule {
+  id: string;
+  /** Agent this rule applies to; empty = any agent. */
+  agentId?: string;
+  /** Project folder this rule applies to; empty = any project. */
+  projectPath?: string;
+  /** Tool kind to match (e.g. `edit`, `execute`); empty = any kind. */
+  kind?: string;
+  /** Case-insensitive substring of the tool title; empty = any title. */
+  titleIncludes?: string;
+}
+
+export interface PromptSnippet {
+  id: string;
+  name: string;
+  text: string;
+}
+
+export interface AgentOverride {
+  args?: string[];
+  env: Record<string, string>;
+}
+
+export interface SearchHit {
+  chatId: string;
+  itemId: string;
+  title: string;
+  agentId: string;
+  projectPath?: string;
+  snippet: string;
+  at: number;
+}
+
+export interface GitInfo {
+  isRepo: boolean;
+  branch?: string;
+  dirtyCount: number;
+  files: string[];
+}
+
+export interface ProjectFileRef {
+  path: string;
+  name: string;
+}
+
+export interface UsageRow {
+  id: string;
+  name: string;
+  chats: number;
+  userMessages: number;
+  agentMessages: number;
+  toolCalls: number;
+  estTokens: number;
+}
+
+export interface UsageStats {
+  totalChats: number;
+  totalUserMessages: number;
+  totalAgentMessages: number;
+  totalToolCalls: number;
+  estTokens: number;
+  byAgent: UsageRow[];
+  byProject: UsageRow[];
+}
+
+export interface StoredChatFlags {
+  pinned?: boolean;
+  archived?: boolean;
 }
 
 /* ------------------------------------------------------------------ */
@@ -263,6 +337,8 @@ export interface ChatRecord {
   updatedAt: number;
   acpSessionId?: string;
   transcript: TranscriptItem[];
+  pinned?: boolean;
+  archived?: boolean;
   /** Steering messages waiting for the current turn to finish. */
   queuedPrompts?: QueuedPromptInput[];
   configOptions?: ConfigOption[];
@@ -320,6 +396,8 @@ export interface PublicTranscriptionSettings extends Omit<
 
 export type PreferredPackageManager = 'auto' | 'npm' | 'bun' | 'pnpm';
 
+export type UiDensity = 'comfortable' | 'compact';
+
 export interface AppSettings {
   /** Persisted per-agent permission preference: agentId -> true. */
   autoApprove: Record<string, boolean>;
@@ -327,6 +405,15 @@ export interface AppSettings {
   packageManager: PreferredPackageManager;
   voiceAutoSend: boolean;
   transcription: TranscriptionSettings;
+  density: UiDensity;
+  fontScale: number;
+  reduceTransparency: boolean;
+  notifications: boolean;
+  permissionRules: PermissionRule[];
+  promptSnippets: PromptSnippet[];
+  favoriteAgents: string[];
+  /** Per-agent launch overrides (extra args + env vars). */
+  agentOverrides: Record<string, AgentOverride>;
 }
 
 /** Settings safe to hand to the renderer (API key redacted). */
@@ -339,6 +426,14 @@ export interface SettingsPatch {
   packageManager?: PreferredPackageManager;
   voiceAutoSend?: boolean;
   transcription?: Partial<TranscriptionSettings>;
+  density?: UiDensity;
+  fontScale?: number;
+  reduceTransparency?: boolean;
+  notifications?: boolean;
+  permissionRules?: PermissionRule[];
+  promptSnippets?: PromptSnippet[];
+  favoriteAgents?: string[];
+  agentOverrides?: Record<string, AgentOverride>;
 }
 
 export type InstallStatus = 'running' | 'succeeded' | 'failed' | 'cancelled';
@@ -476,6 +571,7 @@ export interface AgentControlApi {
     chatId: string,
     text: string,
     attachments?: PromptAttachmentInput[],
+    resources?: string[],
   ): Promise<void>;
   /** Persist the steering queue for a chat. */
   setQueuedPrompts(chatId: string, prompts: QueuedPromptInput[]): Promise<void>;
@@ -510,6 +606,48 @@ export interface AgentControlApi {
     sessionId: string;
     title?: string;
   }): Promise<OpenChatResult>;
+
+  searchChats(query: string): Promise<SearchHit[]>;
+  listProjectFiles(input: {
+    projectId?: string;
+    path?: string;
+    query?: string;
+  }): Promise<ProjectFileRef[]>;
+  gitInfo(path: string): Promise<GitInfo>;
+  starterPrompts(path: string): Promise<string[]>;
+  usageStats(): Promise<UsageStats>;
+  diagnostics(): Promise<Record<string, unknown>>;
+  checkForUpdates(): Promise<{
+    current: string;
+    latest?: string;
+    updateAvailable: boolean;
+    url?: string;
+    notes?: string;
+    error?: string;
+  }>;
+  checkAgentVersion(agentId: string): Promise<{
+    current?: string;
+    latest?: string;
+    outdated: boolean;
+    error?: string;
+  }>;
+  updateAgent(agentId: string): Promise<InstallState>;
+  uninstallAgent(agentId: string): Promise<InstallState>;
+  forkChat(chatId: string): Promise<ChatRecord>;
+  truncateChatFrom(chatId: string, itemId: string): Promise<ChatRecord>;
+  setChatFlags(chatId: string, flags: StoredChatFlags): Promise<AppSnapshot>;
+  setProjectFlags(
+    projectId: string,
+    flags: StoredChatFlags,
+  ): Promise<AppSnapshot>;
+  clearTranscripts(): Promise<AppSnapshot>;
+  storageStats(): Promise<{
+    fileBytes: number;
+    chats: number;
+    projects: number;
+    transcriptItems: number;
+  }>;
+  openFile(path: string): Promise<void>;
 
   /** Transcribe recorded audio with the configured model. */
   transcribeAudio(input: {

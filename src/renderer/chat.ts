@@ -13,6 +13,8 @@ import {
   formatTokens,
   formatTime,
   icons,
+  looksLikeDiff,
+  renderDiffLines,
   renderMarkdown,
   statusLabel,
   toast,
@@ -133,17 +135,23 @@ function renderPlan(entries: PlanEntry[]): string {
   </div>`;
 }
 
-export function renderItem(item: TranscriptItem): string {
+export function renderItem(
+  item: TranscriptItem,
+  opts?: { isLastUser?: boolean },
+): string {
   if (item.kind === 'plan') return renderPlan(item.entries);
 
   if (item.kind === 'tool') {
+    const projectPath = currentProject()?.path ?? '';
     const locations = (item.locations ?? [])
-      .map(
-        (location) =>
-          `<span class="tool-location">${icons.file}${escapeHtml(location.path)}${
-            location.line ? `:${location.line}` : ''
-          }</span>`,
-      )
+      .map((location) => {
+        const abs = /^([a-zA-Z]:[\\/]|[\\/])/.test(location.path)
+          ? location.path
+          : projectPath
+            ? `${projectPath}/${location.path}`
+            : location.path;
+        return `<button type="button" class="tool-location" data-action="open-location" data-path="${escapeAttr(abs)}" title="Open file">${icons.file}${escapeHtml(location.path)}${location.line ? `:${location.line}` : ''}</button>`;
+      })
       .join('');
     const hasBody = Boolean(locations || item.content);
     const open = item.status === 'in_progress' || item.status === 'failed';
@@ -159,7 +167,14 @@ export function renderItem(item: TranscriptItem): string {
       ${locations ? `<div class="tool-locations">${locations}</div>` : ''}
       ${
         item.content
-          ? `<pre class="tool-output">${escapeHtml(item.content)}</pre>`
+          ? looksLikeDiff(item.content)
+            ? `<pre class="tool-output diff-output${item.content.length > 2400 ? ' truncated' : ''}">${renderDiffLines(item.content)}</pre>${item.content.length > 2400 ? `<button type="button" class="btn tiny" data-action="toggle-output">Show full output</button>` : ''}`
+            : `<pre class="tool-output${item.content.length > 2400 ? ' truncated' : ''}">${escapeHtml(item.content)}</pre>${item.content.length > 2400 ? `<button type="button" class="btn tiny" data-action="toggle-output">Show full output</button>` : ''}`
+          : ''
+      }
+      ${
+        item.rawInput !== undefined || item.rawOutput !== undefined
+          ? `<details class="tool-raw"><summary>Raw JSON</summary><pre class="tool-output">${escapeHtml(JSON.stringify({ input: item.rawInput, output: item.rawOutput }, null, 2))}</pre></details>`
           : ''
       }
     </details>`;
@@ -197,7 +212,10 @@ export function renderItem(item: TranscriptItem): string {
       <div class="turn-content">
         ${item.text ? `<div class="md-body">${renderMarkdown(item.text)}</div>` : ''}
         ${attachments ? `<div class="turn-attachments">${attachments}</div>` : ''}
-        <div class="turn-meta">${stamp}</div>
+        <div class="turn-meta">${stamp}
+          <button type="button" class="icon-btn tiny" data-action="copy-item" data-item="${escapeAttr(item.id)}" title="Copy message" aria-label="Copy message">${icons.copy}</button>
+          ${opts?.isLastUser ? `<button type="button" class="icon-btn tiny" data-action="edit-message" data-item="${escapeAttr(item.id)}" title="Edit and resend" aria-label="Edit and resend">${icons.edit}</button><button type="button" class="icon-btn tiny" data-action="retry-message" data-item="${escapeAttr(item.id)}" title="Retry from here" aria-label="Retry">${icons.refresh}</button>` : ''}
+        </div>
       </div>
     </div>`;
   }
@@ -205,7 +223,7 @@ export function renderItem(item: TranscriptItem): string {
   return `<div class="turn turn-agent${item.streaming ? ' streaming' : ''}" data-item="${escapeAttr(item.id)}">
     <div class="avatar" style="--accent:${escapeAttr(agent?.color ?? '#c96442')}">${escapeHtml(agent?.glyph ?? 'A')}</div>
     <div class="turn-content">
-      <div class="turn-role"><strong>${escapeHtml(agent?.name ?? 'Agent')}</strong><span class="turn-meta">${stamp}</span></div>
+      <div class="turn-role"><strong>${escapeHtml(agent?.name ?? 'Agent')}</strong><span class="turn-meta">${stamp} <button type="button" class="icon-btn tiny" data-action="copy-item" data-item="${escapeAttr(item.id)}" title="Copy message" aria-label="Copy message">${icons.copy}</button></span></div>
       <div class="md-body">${renderMarkdown(item.text)}</div>
     </div>
   </div>`;
@@ -233,13 +251,20 @@ function hasToolDetail(item: ToolItem): boolean {
 export function renderTranscript(items: TranscriptItem[]): string {
   const parts: string[] = [];
   let hiddenTools = 0;
-
-  for (const item of items) {
+  const windowSize = state.transcriptWindow || items.length;
+  const start = Math.max(0, items.length - windowSize);
+  if (start > 0) {
+    parts.push(
+      `<div class="system-line"><button type="button" class="btn tiny" data-action="show-earlier">Show ${start} earlier message${start === 1 ? '' : 's'}</button></div>`,
+    );
+  }
+  const lastUserId = [...items].reverse().find((i) => i.kind === 'user')?.id;
+  for (const item of items.slice(start)) {
     if (item.kind === 'tool' && !hasToolDetail(item)) {
       hiddenTools += 1;
       continue;
     }
-    parts.push(renderItem(item));
+    parts.push(renderItem(item, { isLastUser: item.id === lastUserId }));
   }
 
   if (hiddenTools > 0) {
@@ -452,12 +477,22 @@ export function renderInlinePopup(): string {
   if (state.activePopup === 'model') {
     const option = modelOption();
     if (!option) return '';
-    const choices = modelChoices(option).filter(
-      (choice) =>
-        !query ||
-        choice.name.toLowerCase().includes(query) ||
-        choice.value.toLowerCase().includes(query),
-    );
+    let recents: string[] = [];
+    try {
+      recents = JSON.parse(
+        localStorage.getItem('ac-model-recents') ?? '[]',
+      ) as string[];
+    } catch {
+      recents = [];
+    }
+    const choices = modelChoices(option)
+      .filter(
+        (choice) =>
+          !query ||
+          choice.name.toLowerCase().includes(query) ||
+          choice.value.toLowerCase().includes(query),
+      )
+      .sort((a, b) => recents.indexOf(b.value) - recents.indexOf(a.value));
     return `<div class="inline-popup" data-role="inline-popup">
       <div class="inline-popup-head">${icons.spark}<strong>Model</strong><span class="inline-popup-hint">Search and switch</span></div>
       <div class="inline-popup-search"><input data-role="popup-search" placeholder="Search models…" value="${escapeAttr(state.popupQuery)}" spellcheck="false"></div>
@@ -504,7 +539,17 @@ export function renderInlinePopup(): string {
       command.name.toLowerCase().includes(query) ||
       (command.description ?? '').toLowerCase().includes(query),
   );
+  const snippets = (state.snapshot?.settings.promptSnippets ?? []).filter(
+    (s) =>
+      !query ||
+      s.name.toLowerCase().includes(query) ||
+      s.text.toLowerCase().includes(query),
+  );
   const rows = [
+    ...snippets.map(
+      (snippet) =>
+        `<button class="inline-option" data-action="insert-snippet" data-index="${snippets.indexOf(snippet)}"><span class="inline-option-icon">${icons.file}</span><span class="inline-option-name">${escapeHtml(snippet.name)}</span><small>${escapeHtml(snippet.text.slice(0, 60))}</small></button>`,
+    ),
     ...actions.map(
       (action) =>
         `<button class="inline-option" data-action="insert-command" data-command="${escapeAttr(action.prompt)}"><span class="inline-option-icon">${action.icon}</span><span>${escapeHtml(action.label)}</span></button>`,
@@ -553,12 +598,17 @@ function renderPermission(): string {
     }
   }
   if (detail.length > 1400) detail = detail.slice(0, 1400) + '\n…';
+  const diffPreview = looksLikeDiff(detail)
+    ? `<pre class="permission-detail diff-output">${renderDiffLines(detail)}</pre>`
+    : detail
+      ? `<pre class="permission-detail">${escapeHtml(detail)}</pre>`
+      : '';
 
   return `<div class="permission-card">
     <div class="permission-head">${icons.alert} Permission requested</div>
     <div class="permission-title">${escapeHtml(toolCall.title ?? 'The agent wants to run a tool')}</div>
     ${toolCall.kind ? `<div class="permission-kind">${escapeHtml(toolCall.kind)}</div>` : ''}
-    ${detail ? `<pre class="permission-detail">${escapeHtml(detail)}</pre>` : ''}
+    ${diffPreview}
     <div class="permission-actions">
       ${options
         .map(
@@ -569,6 +619,7 @@ function renderPermission(): string {
       <button class="btn ghost" data-action="permission-option" data-option="">Deny</button>
     </div>
     <label class="auto-approve"><input type="checkbox" data-role="auto-approve" ${state.snapshot?.settings.autoApprove[chat.record.agentId] ? 'checked' : ''}> Auto-approve tool calls for this agent</label>
+    <label class="auto-approve"><input type="checkbox" data-role="rule-approve"> Always allow${toolCall.kind ? ` ${escapeHtml(toolCall.kind)}` : ''} like this in this project</label>
   </div>`;
 }
 
@@ -576,10 +627,11 @@ function renderEmptyTranscript(): string {
   const agent = currentAgent();
   const project = currentProject();
   const suggestions = [
+    ...(project ? (state.startersByPath[project.path] ?? []) : []),
     'Give me a tour of this codebase',
     'Find and fix the most important bug',
     'Add tests for the main module',
-  ];
+  ].slice(0, 5);
   return `<div class="chat-empty">
     <div class="chat-empty-mark">${agentMark(agent, 'lg')}</div>
     <h3>Start a conversation with ${escapeHtml(agent?.name ?? 'your agent')}</h3>
@@ -621,6 +673,13 @@ export function renderChatPanel(): string {
           <span class="status-badge ${chatStatusClass(chat.status)}" data-role="chat-status">${statusLabel(chat.status)}</span>
         </div>
         <div class="chat-actions">
+          <button class="icon-btn" data-action="toggle-focus-mode" title="Focus mode (hide sidebar)" aria-label="Toggle focus mode">${icons.expand}</button>
+          <button class="icon-btn" data-action="rename-chat" title="Rename chat" aria-label="Rename chat">${icons.edit}</button>
+          <button class="icon-btn ${record.pinned ? 'active' : ''}" data-action="toggle-pin-chat" title="Pin chat" aria-label="Pin chat">${icons.pin}</button>
+          <button class="icon-btn" data-action="fork-chat" title="Fork chat" aria-label="Fork chat">${icons.copy}</button>
+          <button class="icon-btn" data-action="export-chat" title="Export chat as Markdown" aria-label="Export chat">${icons.download}</button>
+          <button class="icon-btn" data-action="compare-agent" title="Send last prompt to another agent" aria-label="Compare with another agent">${icons.split}</button>
+          <button class="icon-btn" data-action="toggle-terminal" title="Terminal / session log" aria-label="Toggle terminal panel">${icons.terminal}</button>
           <button class="icon-btn" data-action="browse-sessions" title="Resume a past session" aria-label="Resume a past session">${icons.history}</button>
           <button class="icon-btn" data-action="show-logs" title="Session log" aria-label="Session log">${icons.terminal}</button>
           <button class="icon-btn" data-action="close-chat" title="Disconnect session" aria-label="Disconnect session">${icons.plug}</button>
@@ -640,6 +699,10 @@ export function renderChatPanel(): string {
         }
         ${chat.replayed ? '<span class="chip chip-ok">history replayed</span>' : ''}
         ${chat.resumed ? '<span class="chip">session resumed</span>' : ''}
+        ${record.pinned ? '<span class="chip">pinned</span>' : ''}
+        <span data-role="git-chip"></span>
+        <span data-role="plan-chip"></span>
+        <button type="button" class="text-btn" data-action="toggle-all-details">Collapse thoughts &amp; tools</button>
       </div>
       <div class="chat-toolbar">
         <div class="controls" data-role="controls">${renderModelChip()}${renderControls()}</div>
@@ -647,11 +710,18 @@ export function renderChatPanel(): string {
       </div>
     </header>
     ${banner ? `<div data-role="session-banner">${banner}</div>` : '<div data-role="session-banner"></div>'}
+    <div class="transcript-wrap">
     <div class="transcript" data-role="transcript">${
       record.transcript.length
         ? renderTranscript(record.transcript)
         : renderEmptyTranscript()
     }</div>
+    <button type="button" class="jump-latest hidden" data-action="jump-latest" aria-label="Jump to latest message">${icons.chevronDown} Latest</button>
+    </div>
+    <div class="terminal-panel ${state.terminalOpen ? '' : 'hidden'}" data-role="terminal-panel">
+      <div class="terminal-panel-head"><strong>Terminal / session log</strong><span class="muted">agent stderr, protocol and terminal lines</span><button type="button" class="icon-btn tiny" data-action="copy-logs" aria-label="Copy log">${icons.copy}</button><button type="button" class="icon-btn tiny" data-action="toggle-terminal" aria-label="Close terminal panel">${icons.close}</button></div>
+      <pre class="terminal-panel-body" data-role="terminal-body">${escapeHtml(chat.logs.length ? chat.logs.slice(-120).join('\n') : 'No log output yet. Agent terminal output and stderr appear here live.')}</pre>
+    </div>
     <div class="composer-wrap">
       <div data-role="permission-slot">${renderPermission()}</div>
       <div class="queue-strip" data-role="queue-slot" hidden></div>
@@ -669,7 +739,7 @@ export function renderChatPanel(): string {
           </div>
           <div class="composer-bar-right">
             <span class="voice-status" data-role="voice-status" hidden></span>
-            <button class="voice-pill mic-btn" data-action="toggle-voice" data-target="composer" title="Dictate with your voice" aria-label="Dictate with your voice">${icons.wave}<span>Voice</span></button>
+            <button class="voice-pill mic-btn" data-action="toggle-voice" data-target="composer" title="Dictate with your voice (Ctrl+M)" aria-label="Dictate with your voice">${icons.wave}<span>Voice</span></button>
             <button class="send-btn" data-action="send-prompt" title="Send" aria-label="Send">${icons.arrowUp}</button>
             <button class="stop-btn" data-action="cancel-prompt" title="Stop" aria-label="Stop">${icons.stop}</button>
           </div>
@@ -864,9 +934,7 @@ export function applyChatEvent(event: ChatEvent): void {
     }
     case 'item': {
       upsertItem(event.item);
-      if (event.item.kind === 'plan') {
-        // Plan updates do not need any extra work.
-      }
+      if (event.item.kind === 'plan') updatePlanChip();
       return;
     }
     case 'append': {
@@ -954,9 +1022,47 @@ export function applyChatEvent(event: ChatEvent): void {
     case 'log': {
       chat.logs.push(event.line);
       if (chat.logs.length > 300) chat.logs.shift();
+      const body = document.querySelector<HTMLElement>(
+        '[data-role="terminal-body"]',
+      );
+      if (body) {
+        body.textContent = chat.logs.slice(-120).join('\n');
+        body.scrollTop = body.scrollHeight;
+      }
       return;
     }
   }
+}
+
+export function updatePlanChip(): void {
+  const slot = document.querySelector('[data-role="plan-chip"]');
+  if (!slot || !state.chat) return;
+  const plan = [...state.chat.record.transcript]
+    .reverse()
+    .find((i) => i.kind === 'plan');
+  if (!plan || plan.kind !== 'plan' || plan.entries.length === 0) {
+    slot.innerHTML = '';
+    return;
+  }
+  const done = plan.entries.filter((e) => e.status === 'completed').length;
+  slot.innerHTML = `<span class="chip" title="${escapeAttr(
+    plan.entries
+      .filter((e) => e.status !== 'completed')
+      .map((e) => e.content)
+      .join('; '),
+  )}">${icons.layers} Plan ${done}/${plan.entries.length}</span>`;
+}
+
+export function updateGitChip(): void {
+  const slot = document.querySelector('[data-role="git-chip"]');
+  const project = currentProject();
+  if (!slot || !project) return;
+  const git = state.gitByPath[project.path];
+  if (!git || !git.isRepo) {
+    slot.innerHTML = '';
+    return;
+  }
+  slot.innerHTML = `<span class="chip ${git.dirtyCount ? 'chip-warn' : 'chip-ok'}" title="${escapeAttr(String(git.dirtyCount))} changed file(s)">${icons.git} ${escapeHtml(git.branch ?? 'git')}${git.dirtyCount ? ` · ${git.dirtyCount} dirty` : ''}</span>`;
 }
 
 export function clearTransientUi(): void {

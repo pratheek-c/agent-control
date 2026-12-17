@@ -39,8 +39,8 @@ const api: AgentControlApi = {
   listAgentSessions: (input) => ipcRenderer.invoke('sessions:list', input),
   resumeAgentSession: (input) => ipcRenderer.invoke('sessions:resume', input),
   closeChat: (chatId: string) => ipcRenderer.invoke('chat:close', chatId),
-  sendPrompt: (chatId: string, text: string, attachments) =>
-    ipcRenderer.invoke('chat:prompt', { chatId, text, attachments }),
+  sendPrompt: (chatId: string, text: string, attachments, resources) =>
+    ipcRenderer.invoke('chat:prompt', { chatId, text, attachments, resources }),
   setQueuedPrompts: (chatId: string, prompts) =>
     ipcRenderer.invoke('chat:queue', { chatId, prompts }),
   cancelPrompt: (chatId: string) => ipcRenderer.invoke('chat:cancel', chatId),
@@ -50,6 +50,31 @@ const api: AgentControlApi = {
     ipcRenderer.invoke('settings:auto-approve', { agentId, enabled }),
   updateSettings: (patch: SettingsPatch) =>
     ipcRenderer.invoke('settings:update', patch),
+  searchChats: (query: string) => ipcRenderer.invoke('chats:search', query),
+  listProjectFiles: (input) => ipcRenderer.invoke('project:files', input),
+  gitInfo: (path: string) => ipcRenderer.invoke('project:git', path),
+  starterPrompts: (path: string) =>
+    ipcRenderer.invoke('project:starters', path),
+  usageStats: () => ipcRenderer.invoke('stats:usage'),
+  diagnostics: () => ipcRenderer.invoke('app:diagnostics'),
+  checkForUpdates: () => ipcRenderer.invoke('app:update-check'),
+  checkAgentVersion: (agentId: string) =>
+    ipcRenderer.invoke('agents:version', agentId),
+  updateAgent: (agentId: string) =>
+    ipcRenderer.invoke('agents:update', agentId),
+  uninstallAgent: (agentId: string) =>
+    ipcRenderer.invoke('agents:uninstall', agentId),
+  forkChat: (chatId: string) => ipcRenderer.invoke('chat:fork', chatId),
+  truncateChatFrom: (chatId: string, itemId: string) =>
+    ipcRenderer.invoke('chat:truncate', { chatId, itemId }),
+  setChatFlags: (chatId, flags) =>
+    ipcRenderer.invoke('chat:flags', { chatId, flags }),
+  setProjectFlags: (projectId, flags) =>
+    ipcRenderer.invoke('project:flags', { projectId, flags }),
+  clearTranscripts: () => ipcRenderer.invoke('data:clear-transcripts'),
+  storageStats: () => ipcRenderer.invoke('data:storage'),
+  openFile: (path: string) => ipcRenderer.invoke('file:open', path),
+
   transcribeAudio: (input: { audio: ArrayBuffer; mimeType: string }) =>
     ipcRenderer.invoke('voice:transcribe', input),
 

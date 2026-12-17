@@ -1,6 +1,13 @@
+import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { basename, join, relative } from 'node:path';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { basename, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
   MAX_ATTACHMENT_BYTES,
@@ -58,6 +65,41 @@ export interface OpenChatOutcome {
   chat: ChatRecord;
   resumed: boolean;
   replayed: boolean;
+}
+
+function runGit(args: string[], cwd: string): Promise<string> {
+  return new Promise((resolvePromise) => {
+    execFile(
+      'git',
+      args,
+      { cwd, timeout: 8000, maxBuffer: 8 * 1024 * 1024 },
+      (error, stdout) => {
+        resolvePromise(error ? '' : String(stdout ?? ''));
+      },
+    );
+  });
+}
+
+/** Best-effort pre-prompt snapshot: `git diff` patch + status list on disk. */
+export async function writeCheckpointPatch(
+  projectPath: string,
+): Promise<string | null> {
+  if (!existsSync(join(projectPath, '.git'))) return null;
+  const [diff, status] = await Promise.all([
+    runGit(['diff', 'HEAD'], projectPath),
+    runGit(['status', '--porcelain'], projectPath),
+  ]);
+  if (!diff.trim() && !status.trim()) return null;
+  const dir = join(projectPath, '.agent-control', 'checkpoints');
+  mkdirSync(dir, { recursive: true });
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const file = join(dir, `${stamp}.patch`);
+  writeFileSync(
+    file,
+    `# Agent Control checkpoint ${new Date().toISOString()}\n# Status:\n${status}\n\n${diff}\n`,
+    'utf8',
+  );
+  return file;
 }
 
 const IDLE_DISPOSE_MS = 10 * 60 * 1000;
@@ -151,6 +193,7 @@ export class AgentManager {
   private opening = new Map<string, Promise<OpenChatOutcome>>();
   private sessionToChat = new Map<string, string>();
   private terminalOwner = new Map<string, { chatId: string; itemId: string }>();
+  private authNoticed = new Set<string>();
 
   constructor(
     private readonly store: Store,
@@ -192,22 +235,53 @@ export class AgentManager {
       this.connections.delete(agent.id);
     }
 
-    const connection = new AcpConnection(agent, agent.executablePath!, {
-      onLog: (line) => {
-        const chatIds = this.chatsForAgent(agent.id);
-        for (const chatId of chatIds) {
-          this.emit({ type: 'log', chatId, line });
-        }
-        console.log(`[${agent.id}] ${line}`);
+    const override = this.store.settings.agentOverrides[agent.id];
+    const effectiveAgent =
+      override &&
+      (override.args?.length || Object.keys(override.env ?? {}).length)
+        ? {
+            ...agent,
+            args: override.args?.length ? override.args : agent.args,
+            env: { ...agent.env, ...override.env },
+          }
+        : agent;
+    const connection = new AcpConnection(
+      effectiveAgent,
+      agent.executablePath!,
+      {
+        onLog: (line) => {
+          const chatIds = this.chatsForAgent(agent.id);
+          const looksAuth =
+            /\b(auth|login|unauthorized|401|403|not logged in|sign in)\b/i.test(
+              line,
+            );
+          for (const chatId of chatIds) {
+            this.emit({ type: 'log', chatId, line });
+            if (looksAuth && !this.authNoticed.has(chatId)) {
+              this.authNoticed.add(chatId);
+              const item: TranscriptItem = {
+                id: `notice:${randomUUID()}`,
+                kind: 'notice',
+                text: `${agent.name} may need authentication. Run its login command (e.g. \`${agent.command} auth login\` or \`${agent.command} login\`) in a terminal, then resend. Details are in the session log.`,
+                at: Date.now(),
+              };
+              this.store.updateChat(chatId, (record) => {
+                record.transcript.push(item);
+              });
+              this.emit({ type: 'item', chatId, item });
+            }
+          }
+          console.log(`[${agent.id}] ${line}`);
+        },
+        onSessionUpdate: (sessionId, update) =>
+          this.handleSessionUpdate(sessionId, update),
+        onPermission: (sessionId, params, respond) =>
+          this.handlePermissionRequest(sessionId, params, respond),
+        onTerminalOutput: (terminalId, chunk) =>
+          this.handleTerminalOutput(terminalId, chunk),
+        onExit: (info) => this.handleConnectionExit(agent.id, info),
       },
-      onSessionUpdate: (sessionId, update) =>
-        this.handleSessionUpdate(sessionId, update),
-      onPermission: (sessionId, params, respond) =>
-        this.handlePermissionRequest(sessionId, params, respond),
-      onTerminalOutput: (terminalId, chunk) =>
-        this.handleTerminalOutput(terminalId, chunk),
-      onExit: (info) => this.handleConnectionExit(agent.id, info),
-    });
+    );
 
     this.connections.set(agent.id, { agent, connection, chats: new Set() });
 
@@ -527,9 +601,10 @@ export class AgentManager {
     chatId: string,
     rawText: string,
     attachments: PromptAttachmentInput[] = [],
+    resources: string[] = [],
   ): Promise<void> {
     const text = rawText.trim();
-    if (!text && attachments.length === 0) return;
+    if (!text && attachments.length === 0 && resources.length === 0) return;
     if (attachments.length > MAX_ATTACHMENTS_PER_PROMPT) {
       throw new Error(
         `Attach at most ${MAX_ATTACHMENTS_PER_PROMPT} files to one message.`,
@@ -563,7 +638,7 @@ export class AgentManager {
     if (active.status === 'starting') {
       // A session is being created; wait for it before sending the prompt.
       await this.openChat(chatId);
-      return this.sendPrompt(chatId, rawText, attachments);
+      return this.sendPrompt(chatId, rawText, attachments, resources);
     }
     if (active.status === 'thinking') {
       throw new Error(
@@ -577,6 +652,7 @@ export class AgentManager {
     // for small text files, otherwise a resource_link to the saved file.
     const project = this.store.findProject(chat.projectId);
     if (!project) throw new Error('Project not found');
+    await writeCheckpointPatch(project.path).catch(() => undefined);
     const caps = active.connection.promptCapabilities;
     const promptBlocks: PromptContentBlock[] = [];
     const attachmentRefs: AttachmentRef[] = [];
@@ -630,6 +706,42 @@ export class AgentManager {
           size: buffer.length,
         });
       }
+    }
+    // @file mentions: project-relative paths embedded as resources.
+    for (const rel of resources.slice(0, 20)) {
+      const abs = resolve(join(project.path, rel));
+      const relCheck = relative(project.path, abs);
+      if (relCheck.startsWith('..') || relCheck.startsWith('/')) continue;
+      let size = 0;
+      try {
+        size = statSync(abs).size;
+      } catch {
+        continue;
+      }
+      const name = basename(abs);
+      const uri = pathToFileURL(abs).href;
+      attachmentRefs.push({
+        name,
+        mimeType: 'text/plain',
+        size,
+        path: rel.split('\\').join('/'),
+      });
+      if (caps?.embeddedContext && size <= TEXT_FILE_MAX_BYTES) {
+        try {
+          promptBlocks.push({
+            type: 'resource',
+            resource: {
+              uri,
+              mimeType: 'text/plain',
+              text: readFileSync(abs, 'utf8'),
+            },
+          });
+          continue;
+        } catch {
+          /* fall through to resource_link */
+        }
+      }
+      promptBlocks.push({ type: 'resource_link', uri, name, size });
     }
     if (attachmentRefs.length > 0) {
       const listing = attachmentRefs
@@ -1055,7 +1167,14 @@ export class AgentManager {
         : {}
     ) as Dict;
 
-    if (this.store.settings.autoApprove[chat.agentId]) {
+    const projectForRule = this.store.findProject(chat.projectId);
+    const ruleAllowed = this.store.permissionAllowedByRule({
+      agentId: chat.agentId,
+      projectPath: projectForRule?.path,
+      kind: typeof toolCall.kind === 'string' ? toolCall.kind : undefined,
+      title: typeof toolCall.title === 'string' ? toolCall.title : undefined,
+    });
+    if (ruleAllowed || this.store.settings.autoApprove[chat.agentId]) {
       const preferred =
         options.find((option) => option.kind === 'allow_always') ??
         options.find((option) => option.kind === 'allow_once');
@@ -1186,6 +1305,18 @@ export class AgentManager {
     if (runtime) runtime.status = status;
     this.emit({ type: 'status', chatId, status, detail });
     this.onActivity();
+  }
+
+  /** Dispose a live connection so new launch overrides take effect. */
+  restartAgent(agentId: string): void {
+    const entry = this.connections.get(agentId);
+    if (!entry) return;
+    if (entry.idleTimer) clearTimeout(entry.idleTimer);
+    entry.connection.dispose();
+    this.connections.delete(agentId);
+    for (const chatId of this.chatsForAgent(agentId)) {
+      this.authNoticed.delete(chatId);
+    }
   }
 
   shutdown(): void {
